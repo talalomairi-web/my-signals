@@ -30,7 +30,7 @@ jobs:
           CAP_ID: ${{ secrets.CAP_ID }}
           CAP_PW: ${{ secrets.CAP_PW }}
           CAP_ENV: demo
-          TIMEFRAME: ${{ inputs.timeframe || '1h' }}
+          TIMEFRAME: ${{ inputs.timeframe || '4h' }}
           FULL: ${{ inputs.timeframe }}
           ACCOUNT: '333'
           RISK: '1'

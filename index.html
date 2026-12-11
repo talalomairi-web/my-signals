@@ -116,9 +116,9 @@ ol.steps{padding-left:20px;font-size:14px;margin:6px 0}ol.steps li{margin:4px 0}
   <ol class="steps">
     <li>Install <b>ntfy</b> from the App Store, tap <b>+</b>, paste the channel name, and allow notifications.</li>
     <li>Tap <b>Send test alert</b> — your phone should buzz.</li>
-    <li>Tap <b>Copy server file</b> and follow the steps Claude gave you to add it to GitHub.</li>
+    <li>On GitHub: your repo → <b>Settings → Secrets and variables → Actions → New repository secret</b>. Name <code>NTFY_TOPIC</code>, value = your channel name. For silver, oil and Nvidia also add <code>CAP_KEY</code>, <code>CAP_ID</code> and <code>CAP_PW</code> (a Capital.com <b>demo</b> API key).</li>
   </ol>
-  <div class="row"><button id="wfCopy" type="button">Copy server file (alerts.yml)</button></div>
+  <p class="small mute">The alert server is already installed on your GitHub and checks the 4h chart.</p>
 
   <h3>Capital.com — price source</h3>
   <p class="small mute" style="margin:0 0 8px">When connected, markets with a Capital.com name get their candles, tests, signals and live prices from Capital.com. This app only reads prices — it never places trades.</p>
@@ -156,8 +156,8 @@ const TF=[['15m','15min'],['1h','1h'],['4h','4h'],['1d','1day']];
 const tfMs=t=>E.TFMS[t];const HI=E.HI;
 const LTN=3000,HTN=1000; // candles used for the history test / for the bigger timeframe
 const DEF=E.DEF;
-const C=Object.assign({tf:'1h',acct:1000,risk:1,key:'',mk:DEF},LS.get('ms-cfg',{}));
-if(!E.TFMS[C.tf])C.tf='1h';
+const C=Object.assign({tf:'4h',acct:1000,risk:1,key:'',mk:DEF},LS.get('ms-cfg',{}));
+if(!E.TFMS[C.tf]||!C.v2tf){C.tf='4h';C.v2tf=1}
 const save=()=>LS.set('ms-cfg',C);
 const CAP=Object.assign({env:'live',key:'',id:'',pw:'',on:false},LS.get('ms-cap',{}));if(!CAP.v2){CAP.env='live';CAP.v2=1;LS.set('ms-cap',CAP)}
 const CS={cst:'',sec:'',st:'',busy:false,stream:'',fail:false,tryAt:0};
@@ -364,7 +364,7 @@ function renderScore(){const done=TR.filter(t=>t.st!=='open'),w=done.filter(t=>t
  $('#trades').innerHTML=TR.slice(0,30).map(t=>`<tr><td>${new Date(t.t).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>${esc(t.sym)} · ${esc(t.tf)}</td><td style="color:${t.k==='buy'?'var(--buy)':'var(--sell)'};font-weight:600">${esc(t.lab)}</td><td>${fp(t.e+(t.off||0))}</td><td>${res(t)}</td></tr>`).join('');
  $('#tEmpty').hidden=TR.length>0}
 function renderChrome(){$('#tfs').innerHTML=TF.map(([t])=>`<button type="button" data-tf="${t}" class="${t===C.tf?'on':''}">${t==='1d'?'1 day':t}</button>`).join('');
- $('#tfHint').textContent=C.tf==='15m'?'Fast — more signals, more noise':C.tf==='1h'?'Recommended':C.tf==='4h'?'Calm — fewer, bigger trades':'Slow — very few trades';
+ $('#tfHint').textContent=C.tf==='15m'?'Fast — more signals, more noise':C.tf==='1h'?'More signals, fewer pass the test':C.tf==='4h'?'Recommended':'Slow — very few trades';
  const n=E.nextNews(),el=$('#news');if(n){const ms=n.t-Date.now();el.hidden=false;el.className='news'+(ms<864e5?' hot':ms<2592e5?' warm':'');el.innerHTML=`<b>Next big news:</b> ${esc(n.n)} — ${fmtT(n.t)} (${ms>0?'in '+dur(ms):'now'})`}else el.hidden=true;
  $('#credits').textContent=C.key?`Twelve Data requests used today: ${credToday()} of 800.`+(tdMsg?' '+tdMsg:''):'';
  if(!(document.activeElement&&$('#mlist').contains(document.activeElement)))$('#mlist').innerHTML=C.mk.map(m=>`<tr><td>${esc(m.sym)}</td><td>${esc(capOn()&&m.cap?'Capital.com '+m.cap:m.src==='bn'?'Binance '+m.data:m.src==='bf'?'Binance futures '+m.data:'Twelve Data '+m.data)}</td><td>${esc(m.cs)}</td><td><input data-cap="${esc(m.id)}" value="${esc(m.cap||'')}" style="min-width:90px"></td><td><button type="button" data-del="${esc(m.id)}" aria-label="Remove ${esc(m.sym)}">✕</button></td></tr>`).join('')}
@@ -551,44 +551,6 @@ $('#ntfyTest').addEventListener('click',async()=>{const el=$('#ntfySt');el.style
  try{const r=await fetch('https://ntfy.sh/'+encodeURIComponent(C.ntfy),{method:'POST',headers:{Title:'My Signals test',Tags:'white_check_mark'},body:'Alerts work! Trade alerts will arrive here even when your phone is locked.'});
   if(!r.ok)throw Error(r.status);el.style.color='var(--buy)';el.textContent='Sent ✓ — your phone should show it within a few seconds (if the ntfy app is set up).'}
  catch(err){el.style.color='var(--acc)';el.textContent='Could not reach ntfy ('+err.message+'). Check your internet and try again.'}});
-function workflow(){return`name: My Signals alerts
-on:
-  schedule:
-    - cron: '*/5 * * * *'
-  workflow_dispatch:
-permissions:
-  contents: read
-concurrency:
-  group: alerts
-jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache/restore@v4
-        with:
-          path: bot-state.json
-          key: bot-state-\${{ github.run_id }}
-          restore-keys: bot-state-
-      - run: node bot.cjs
-        env:
-          NTFY_TOPIC: \${{ secrets.NTFY_TOPIC }}
-          CAP_KEY: \${{ secrets.CAP_KEY }}
-          CAP_ID: \${{ secrets.CAP_ID }}
-          CAP_PW: \${{ secrets.CAP_PW }}
-          CAP_ENV: ${CAP.env==='live'?'live':'demo'}
-          TIMEFRAME: ${C.tf}
-          ACCOUNT: '${C.acct}'
-          RISK: '${C.risk}'
-          APP_URL: ${location.origin+location.pathname.replace(/index\.html$/,'')}
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: bot-state.json
-          key: bot-state-\${{ github.run_id }}
-`}
-$('#wfCopy').addEventListener('click',e=>copyTxt(e.target,workflow(),'Copy server file (alerts.yml)'));
 
 render();renderCap();
 if(CAP.on)capLogin().then(()=>{if(!capOn()){connectWS();cycle(true)}});else{connectWS();cycle(true)}
