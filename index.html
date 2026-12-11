@@ -226,9 +226,13 @@ async function series(m,tf,s,total){if(capOn()&&m.cap){const R=await getCap(m.ca
 /* ---------- decision ---------- */
 const spreadOf=m=>{const ci=viaCap(m)&&CI[m.cap];if(ci&&ci.bid>0&&ci.ask>ci.bid)return Math.max((ci.ask-ci.bid)/ci.bid,5e-5);return m.spr!=null?m.spr:5e-4};
 // a setup the user can still act on: passed the history test, no news, not stopped / not already at target
-function tradable(s){const ev=s.ev;if(!ev||!ev.current||!ev.gate||s.news)return null;const st=E.entryState(ev.current,s.live);if(ev.current.strat==='bo'&&(st==='late'||ev.current.age>5))return null;return st==='active'||st==='late'?{c:ev.current,st}:null}
+const practice=()=>!!C.practice&&isDemo()&&capOn();
+function tradable(s){const ev=s.ev;if(!ev||!ev.current||s.news)return null;const pr=practice();if(!ev.gate&&!pr)return null;const c=ev.current,st=E.entryState(c,s.live);
+ if(c.strat==='bo'&&(st==='late'||c.age>5)){if(!pr||st==='stopped')return null;const px=s.live??ev.last.c,stop=c.stopNow,r=Math.abs(px-stop);if(c.d*(px-stop)<=0||r<0.3*(c.atr||r))return null;
+  return{c:Object.assign({},c,{e:px,sl:stop,r,t:ev.last.t,sigT:c.t,joined:true}),st:'join'}}
+ return st==='active'||st==='late'?{c,st}:null}
 function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,risk$=C.acct*C.risk/100,units=risk$/r,lots=Math.floor(units/m.cs*100)/100;
- return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.grade,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
+ return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.gate?s.ev.grade:'P',practice:!s.ev.gate,sigT:c.sigT||c.t,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
 
 /* ---------- scorecard ---------- */
 function stepTrade(t,h,l){if(t.st!=='open')return false;const b=t.k==='buy';
@@ -309,9 +313,9 @@ async function update(m,force){const s=ST[m.id]||(ST[m.id]={});const cp=capOn()&
   if(trackCandles(m,R))renderScore();
   checkFire(m,s)}
  catch(e){s.err=(e.message||'Could not load data')+' — retrying'}}
-function checkFire(m,s){const T=tradable(s);if(!T||T.st!=='active'||T.c.age>2)return;const key=m.id+':'+C.tf+':'+T.c.t;if(FIRED[key])return;
+function checkFire(m,s){const T=tradable(s);if(!T||(T.st!=='active'&&T.st!=='join')||(T.st==='active'&&T.c.age>2))return;const key=m.id+':'+C.tf+':'+(T.c.sigT||T.c.t);if(FIRED[key])return;
  FIRED[key]=Date.now();saveFired();const p=plan(m,s);if(!p)return;addTrade(m,p);const o=effOff(m),f=x=>fp(x+o);
- notify(`${p.d>0?'BUY':'SELL'} ${m.name||m.sym} (${C.tf}) · Grade ${p.grade}`,`Entry ${f(p.e)} · Stop ${f(p.sl)} · ${p.tp1!=null?'TP1 '+f(p.tp1)+' (close half) · TP2 ':'Target '}${f(p.tp2)}`,p.d>0);
+ notify(`${p.practice?'Practice ':''}${p.d>0?'BUY':'SELL'} ${m.name||m.sym} (${C.tf})${p.practice?'':' · Grade '+p.grade}`,`Entry ${f(p.e)} · Stop ${f(p.sl)} · ${p.tp1!=null?'TP1 '+f(p.tp1)+' (close half) · TP2 ':'Target '}${f(p.tp2)}`,p.d>0);
  setTimeout(()=>{const c=$('#c-'+m.id);if(c)c.classList.add('flash')},60);
  autoOnSignal(m,s,p)}
 let busy=false;
@@ -341,9 +345,9 @@ function card(m){const s=ST[m.id]||{};
  if(!s.ev)return`<div class="card wait"><div class="top"><span class="sym">${esc(m.name||m.sym)}</span></div><p class="msg">${s.err?esc(s.err):'Loading 3,000 candles and testing…'}</p></div>`;
  const ev=s.ev,L=ev.last,cv=viaCap(m),off=effOff(m),f=x=>fp(x+off),px=s.live??L.c,ch=(px/L.prev-1)*100,cur=ev.current,st=cur?E.entryState(cur,s.live):'none',p=plan(m,s);
  let cls='wait',badge='NO TRADE',grade='',state='';
- if(p){cls=p.d>0?'buy':'sell';badge=p.d>0?'BUY':'SELL';grade=`<span class="grade ${p.grade}">Grade ${p.grade}</span>`;
-  state=p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
- else if(cur&&!ev.gate&&!s.news&&(st==='active'||st==='late')){cls='skip';badge=(cur.d>0?'BUY':'SELL')+' setup';grade=`<span class="grade C">Grade C · skip</span>`;state=`<p class="state warn">The chart shows a setup, but it hasn't been reliable on this market. Skip it.</p>`}
+ if(p){cls=p.d>0?'buy':'sell';badge=p.d>0?'BUY':'SELL';grade=p.practice?`<span class="grade C">Practice · demo only</span>`:`<span class="grade ${p.grade}">Grade ${p.grade}</span>`;
+  state=p.st==='join'?`<p class="state warn">Practice: join the running ${p.d>0?'BUY':'SELL'} trend now, with the stop at today's trailing level.</p>`:p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
+ else if(cur&&!ev.gate&&!s.news&&(st==='active'||st==='late')&&!(cur.strat==='bo'&&cur.age>2)){cls='skip';badge=(cur.d>0?'BUY':'SELL')+' setup';grade=`<span class="grade C">Grade C · skip</span>`;state=`<p class="state warn">The chart shows a setup, but it hasn't been reliable on this market. Skip it.</p>`}
  else if(cur&&cur.strat==='bo'&&st!=='stopped'){const dt=new Date(cur.t+tfMs(C.tf)).toLocaleDateString(undefined,{day:'numeric',month:'short'});state=`<p class="state no">${cur.d>0?'BUY':'SELL'} breakout running since ${dt} (entry ${fp(cur.e+off)}). Too late to join — wait for the next one.${ev.gate?` If you're in it: trailing stop now <b>${fp(cur.stopNow+off)}</b>.`:''}</p>`}
  else if(cur&&cur.strat==='bo'&&st==='stopped'){state=`<p class="state no">The last breakout trade has ended. Waiting for the next one.</p>`}
  else if(cur&&(st==='ran'||st==='stopped')){state=`<p class="state no">The last signal already ${st==='ran'?'reached its first target':'hit its stop'}. Wait for the next one.</p>`}
@@ -369,7 +373,7 @@ function card(m){const s=ST[m.id]||{};
 const CAL=new Set();let pendR=false;
 function renderNow(){const act=C.mk.map(m=>({m,p:plan(m,ST[m.id]||{})})).filter(x=>x.p);
  const ready=C.mk.filter(m=>ST[m.id]&&ST[m.id].ev).length;
- $('#now').innerHTML=`<h2>${act.length?'Trades to take now':'No trades right now'}</h2>`+(act.length?act.map(({m,p})=>`<a href="#c-${m.id}" class="${p.d>0?'buy':'sell'}"><span><b class="k">${p.d>0?'BUY':'SELL'}</b> ${esc(m.name||m.sym)} <span class="grade ${p.grade}">${p.grade}</span></span><span class="small mute">${p.st==='active'?'enter now':'limit at '+fp(p.e+effOff(m))}</span></a>`).join(''):
+ $('#now').innerHTML=`<h2>${act.length?'Trades to take now':'No trades right now'}</h2>`+(act.length?act.map(({m,p})=>`<a href="#c-${m.id}" class="${p.d>0?'buy':'sell'}"><span><b class="k">${p.d>0?'BUY':'SELL'}</b> ${esc(m.name||m.sym)} <span class="grade ${p.practice?'C':p.grade}">${p.practice?'Practice':p.grade}</span></span><span class="small mute">${p.st==='active'?'enter now':p.st==='join'?'join trend':'limit at '+fp(p.e+effOff(m))}</span></a>`).join(''):
   `<p class="small mute" style="margin:0">${ready<C.mk.length?`Testing markets… (${ready} of ${C.mk.length} ready)`:`All ${C.mk.length} markets checked. A trade appears here, with an alert, when a market passes every rule — on the ${C.tf} chart that can be a few times a week.`}</p>`)+autoPanel()}
 function renderCards(){const ae=document.activeElement;if(ae&&ae.tagName==='INPUT'&&$('#grid').contains(ae)){pendR=true;return}pendR=false;
  const rank=m=>{const s=ST[m.id]||{},p=plan(m,s);return p?(p.grade==='A'?0:1):s.ev&&s.ev.gate?2:3};
@@ -411,7 +415,7 @@ function newDay(acc){if(AUTO.day!==today()){AUTO.day=today();AUTO.count=0;AUTO.h
 let autoBusy=false;
 async function autoOnSignal(m,s,p){
  if(!AUTO.on||autoBusy)return;
- const why=!isDemo()?'not on the Demo account':!capOn()?'Capital.com not connected':!viaCap(m)?m.name+' has no Capital.com prices':p.st!=='active'?'price already moved':p.grade==='C'?'grade C':null;
+ const why=!isDemo()?'not on the Demo account':!capOn()?'Capital.com not connected':!viaCap(m)?m.name+' has no Capital.com prices':p.st!=='active'&&p.st!=='join'?'price already moved':p.practice&&!practice()?'failed the history test':null;
  if(why){alog(`Skipped ${m.name||m.sym}: ${why}.`);return}
  autoBusy=true;
  try{const acc=await capAccount();newDay(acc);
@@ -428,7 +432,7 @@ async function autoOnSignal(m,s,p){
   const deals=[];
   for(const[sz,tp]of parts){const body={epic:m.cap,direction:p.d>0?'BUY':'SELL',size:sz,guaranteedStop:false,stopLevel:rnd(p.stopNow,ci)};if(tp!=null)body.profitLevel=rnd(tp,ci);const j=await capReq('POST','/api/v1/positions',body);
    const c=await confirmDeal(j.dealReference);deals.push({id:c.id,size:sz,tp:tp!=null?rnd(tp,ci):null})}
-  AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:p.tp2!=null?rnd(p.tp2,ci):null,deals,be:false,open:true,t:Date.now(),strat:p.strat,sigT:p.t,tf:C.tf});saveAuto();
+  AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:p.tp2!=null?rnd(p.tp2,ci):null,deals,be:false,open:true,t:Date.now(),strat:p.strat,sigT:p.sigT||p.t,tf:C.tf,practice:!!p.practice});saveAuto();
   const tgt=p.strat==='bo'?'trailing stop, no fixed target':'target '+fp(p.tp2);
   alog(`Opened ${p.d>0?'BUY':'SELL'} ${m.name} ${deals.map(x=>x.size).join(' + ')} on Demo. Stop ${fp(p.stopNow)}, ${tgt}.`);
   notify(`Demo trade opened: ${p.d>0?'BUY':'SELL'} ${m.name}`,`Size ${deals.map(x=>x.size).join(' + ')} · stop ${fp(p.stopNow)} · ${tgt}`,p.d>0)}
@@ -456,12 +460,14 @@ function autoPanel(){const open=AUTO.trades.filter(t=>t.open),ok=capOn()&&isDemo
  let h=`<div style="margin-top:12px;border-top:1px solid var(--rule);padding-top:10px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b>Auto-trading · Capital.com Demo</b><span class="small" style="color:${AUTO.on&&ok?'var(--buy)':'var(--mute)'}">${AUTO.on?(ok?'● Running':'● Waiting for Demo connection'):'○ Stopped'}</span></div>`;
  if(!ok&&!AUTO.on)h+=`<p class="small mute" style="margin:6px 0 0">Connect Capital.com with Account = <b>Demo</b> in Settings to use this. Live accounts are blocked.</p>`;
  else{h+=`<p class="small mute" style="margin:6px 0 0">Takes grade A/B signals by itself (on the 1 day chart: breakouts with a trailing stop). Risk ${Math.min(C.risk,AUTO_LIM.risk)}% per trade · ${AUTO_LIM.maxOpen} trade at a time · max ${AUTO_LIM.maxDay} a day · pauses after −${AUTO_LIM.dayLoss}% in a day. Runs only while this app is open.</p>`;
+  h+=`<label style="display:flex;align-items:center;gap:10px;margin:8px 0 0;color:var(--ink);font-size:14px"><input type="checkbox" id="autoPractice" ${C.practice?'checked':''} style="width:22px;height:22px;min-height:0;accent-color:var(--acc)"> Practice mode — also trade setups that failed the history test, and join trends already running</label>`;
   h+=`<p class="small" style="margin:6px 0 0">Today: ${AUTO.day===today()?AUTO.count:0} of ${AUTO_LIM.maxDay} trades${AUTO.halt===today()?' · <span style="color:var(--acc)">paused (daily loss limit)</span>':''}${open.length?` · open: ${open.map(t=>`${t.d>0?'BUY':'SELL'} ${esc(t.name)}${t.be?' (stop at entry)':''}`).join(', ')}`:''}</p>`}
  h+=`<div class="row">${AUTO.on?`<button type="button" id="autoStop">Stop auto-trading</button>`:`<button type="button" class="pri" id="autoStart"${ok?'':' disabled style="opacity:.5"'}>Start auto-trading</button>`}${open.length?`<button type="button" id="autoClose">Close open demo trades</button>`:''}</div>`;
  if(AUTO.log.length)h+=`<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer;min-height:32px;display:flex;align-items:center">Activity (${AUTO.log.length})</summary>${AUTO.log.map(x=>`<p class="small" style="margin:4px 0"><span class="mute">${hm(x.t)}</span> ${esc(x.m)}</p>`).join('')}</details>`;
  return h+'</div>'}
+$('#now').addEventListener('change',e=>{if(e.target.id!=='autoPractice')return;C.practice=e.target.checked;save();alog(C.practice?'Practice mode on: all setups count, and running trends can be joined.':'Practice mode off: only grade A/B signals.');renderCards();for(const m of C.mk){const s=ST[m.id];if(s)checkFire(m,s)}});
 $('#now').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
- if(b.id==='autoStart'){if(!isDemo()||!capOn())return;AUTO.on=true;saveAuto();alog('Auto-trading started.');for(const m of C.mk){const s=ST[m.id];if(s){const p=plan(m,s);if(p&&p.st==='active'&&p.grade!=='C'){await autoOnSignal(m,s,p);break}}}}
+ if(b.id==='autoStart'){if(!isDemo()||!capOn())return;AUTO.on=true;saveAuto();alog('Auto-trading started.');for(const m of C.mk){const s=ST[m.id];if(s){const p=plan(m,s);if(p&&(p.st==='active'||p.st==='join')){await autoOnSignal(m,s,p);break}}}}
  else if(b.id==='autoStop'){AUTO.on=false;saveAuto();alog('Auto-trading stopped. Open trades keep their stop-loss and take-profit.')}
  else if(b.id==='autoClose'){if(!b.dataset.arm){b.dataset.arm=1;b.textContent='Tap again to close';setTimeout(()=>{if(b.isConnected){delete b.dataset.arm;b.textContent='Close open demo trades'}},3000);return}await autoCloseAll()}
  renderNow()});
