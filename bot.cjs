@@ -12,6 +12,7 @@ const CAPENV = env.CAP_ENV === 'live' ? 'live' : 'demo';
 const CAPBASE = CAPENV === 'live' ? 'https://api-capital.backend-capital.com' : 'https://demo-api-capital.backend-capital.com';
 const useCap = !!(env.CAP_KEY && env.CAP_ID && env.CAP_PW);
 const STATE = 'bot-state.json';
+const FULLTEST = !!env.FULL; // manual test run: evaluate every market, send nothing
 let S = {}; try { S = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { }
 S.sent = S.sent || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -69,13 +70,14 @@ async function series(m, tf, n) {
 
 /* ---------- main ---------- */
 (async () => {
+  S.started = S.started || Date.now();
   const markets = E.DEF, ms = E.TFMS[TF], ok = [], bad = [];
   if (useCap) { try { await capLogin(); } catch (e) { bad.push('Capital.com login: ' + e.message); } }
   for (const m of markets) {
     try {
       // cheap check first: has a new candle closed since the last run?
       const probe = (await series(m, TF, 3)).R, lastT = probe.length ? probe[probe.length - 1].t : 0;
-      if (S.seen[m.id] === lastT && S.started) { ok.push(m.name); S.fail[m.id] = 0; continue; }
+      if (S.seen[m.id] === lastT && S.started && !env.FULL) { ok.push(m.name); S.fail[m.id] = 0; continue; }
       const { R, via } = await series(m, TF, 3000);
       if (R.length < 260) throw Error('only ' + R.length + ' candles');
       let H = null; if (HTF) { try { H = (await series(m, HTF, 1000)).R; } catch (e) { } }
@@ -83,6 +85,7 @@ async function series(m, tf, n) {
       S.seen[m.id] = R[R.length - 1].t; S.fail[m.id] = 0; ok.push(m.name);
       const c = ev.current, news = E.newsBlock(TF);
       console.log(`${m.name}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} grade ${ev.grade}; setup ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'none'}`);
+      if (FULLTEST) { console.log(`  ${m.name} detail: win ${Math.round(ev.stats.win * 100)}% pf ${ev.stats.pf.toFixed(2)} t ${ev.tscore.toFixed(2)} recent ${ev.oosStats.n} ${fR(ev.oosStats.exp)} exit ${ev.profile}`); continue; }
       if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, R[R.length - 1].c) !== 'active') continue;
       const key = m.id + ':' + TF + ':' + c.t; if (S.sent[key]) continue;
       const units = ACCOUNT * RISK / 100 / c.r, lots = Math.floor(units / m.cs * 100) / 100, st = ev.stats;
@@ -98,8 +101,8 @@ async function series(m, tf, n) {
       if (S.fail[m.id] === 12 && (!S.warned[m.id] || Date.now() - S.warned[m.id] > 864e5)) { S.warned[m.id] = Date.now(); await ntfy(`My Signals: ${m.name} is not loading`, e.message + ' (for about an hour). Other markets keep working.', { priority: 3 }); }
     }
   }
-  if (!S.started) {
-    S.started = Date.now();
+  if (TOPIC && S.startedTopic !== TOPIC && !env.FULL) {
+    S.startedTopic = TOPIC;
     await ntfy('My Signals alert server is running', `Checking ${markets.length} markets on the ${TF} chart every 5 minutes. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });
   }
   const cut = Date.now() - 14 * 864e5; for (const k in S.sent) if (S.sent[k] < cut) delete S.sent[k];

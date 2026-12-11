@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      timeframe:
+        description: 'Test a timeframe (15m, 1h, 4h, 1d) without sending alerts'
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -25,7 +30,8 @@ jobs:
           CAP_ID: ${{ secrets.CAP_ID }}
           CAP_PW: ${{ secrets.CAP_PW }}
           CAP_ENV: demo
-          TIMEFRAME: 1h
+          TIMEFRAME: ${{ inputs.timeframe || '1h' }}
+          FULL: ${{ inputs.timeframe }}
           ACCOUNT: '333'
           RISK: '1'
           APP_URL: https://talalomairi-web.github.io/my-signals/
