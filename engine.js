@@ -223,7 +223,7 @@
     if (s.done) return s.done === 'stop' ? 'stopped' : 'ran';
     if (live == null) return 'active';
     const moved = s.d * (live - s.e) / s.r;
-    if (s.d * (live - s.sl) <= 0) return 'stopped';
+    if (s.d * (live - (s.stopNow != null ? s.stopNow : s.sl)) <= 0) return 'stopped';
     if (moved >= (s.f ? s.t1 : s.t2) ) return 'ran';
     if (moved > (s.strat === 'bo' ? 0.5 : 0.35)) return 'late';
     return 'active';

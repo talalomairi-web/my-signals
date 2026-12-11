@@ -226,7 +226,7 @@ async function series(m,tf,s,total){if(capOn()&&m.cap){const R=await getCap(m.ca
 /* ---------- decision ---------- */
 const spreadOf=m=>{const ci=viaCap(m)&&CI[m.cap];if(ci&&ci.bid>0&&ci.ask>ci.bid)return Math.max((ci.ask-ci.bid)/ci.bid,5e-5);return m.spr!=null?m.spr:5e-4};
 // a setup the user can still act on: passed the history test, no news, not stopped / not already at target
-function tradable(s){const ev=s.ev;if(!ev||!ev.current||!ev.gate||s.news)return null;const st=E.entryState(ev.current,s.live);return st==='active'||st==='late'?{c:ev.current,st}:null}
+function tradable(s){const ev=s.ev;if(!ev||!ev.current||!ev.gate||s.news)return null;const st=E.entryState(ev.current,s.live);if(ev.current.strat==='bo'&&(st==='late'||ev.current.age>5))return null;return st==='active'||st==='late'?{c:ev.current,st}:null}
 function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,risk$=C.acct*C.risk/100,units=risk$/r,lots=Math.floor(units/m.cs*100)/100;
  return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.grade,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
 
@@ -344,6 +344,7 @@ function card(m){const s=ST[m.id]||{};
  if(p){cls=p.d>0?'buy':'sell';badge=p.d>0?'BUY':'SELL';grade=`<span class="grade ${p.grade}">Grade ${p.grade}</span>`;
   state=p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
  else if(cur&&!ev.gate&&!s.news&&(st==='active'||st==='late')){cls='skip';badge=(cur.d>0?'BUY':'SELL')+' setup';grade=`<span class="grade C">Grade C · skip</span>`;state=`<p class="state warn">The chart shows a setup, but it hasn't been reliable on this market. Skip it.</p>`}
+ else if(cur&&cur.strat==='bo'&&st!=='stopped'){const dt=new Date(cur.t+tfMs(C.tf)).toLocaleDateString(undefined,{day:'numeric',month:'short'});state=`<p class="state no">${cur.d>0?'BUY':'SELL'} breakout running since ${dt} (entry ${fp(cur.e+off)}). Too late to join — wait for the next one.${ev.gate?` If you're in it: trailing stop now <b>${fp(cur.stopNow+off)}</b>.`:''}</p>`}
  else if(cur&&cur.strat==='bo'&&st==='stopped'){state=`<p class="state no">The last breakout trade has ended. Waiting for the next one.</p>`}
  else if(cur&&(st==='ran'||st==='stopped')){state=`<p class="state no">The last signal already ${st==='ran'?'reached its first target':'hit its stop'}. Wait for the next one.</p>`}
  else if(s.news){state=`<p class="state warn">${esc(s.news.n)} at ${fmtT(s.news.t)} — no new trades around big news.</p>`}
