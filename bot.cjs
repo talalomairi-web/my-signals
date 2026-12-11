@@ -49,18 +49,27 @@ async function capLogin() {
 const CAPRES = { '15m': 'MINUTE_15', '1h': 'HOUR', '4h': 'HOUR_4', '1d': 'DAY' };
 const iso = t => new Date(t).toISOString().slice(0, 19);
 async function capital(epic, tf, n) {
-  const ms = E.TFMS[tf], px = o => o ? +(o.bid ?? o.ask) : NaN; let out = [], to = 0;
-  for (let p = 0; p < Math.ceil(n / 1000); p++) {
-    let q = `?resolution=${CAPRES[tf]}&max=${Math.min(1000, n)}`; if (to) q += `&from=${iso(to - 1000 * ms)}&to=${iso(to)}`;
+  const ms = E.TFMS[tf], px = o => o ? +(o.bid ?? o.ask) : NaN; let out = [], to = 0, span = 1000 * ms, fails = 0;
+  for (let p = 0; p < 40 && out.length < n; p++) {
+    let q = `?resolution=${CAPRES[tf]}&max=${Math.min(1000, n)}`; if (to) q += `&from=${iso(to - span)}&to=${iso(to)}`;
     await sleep(150);
     const r = await fetch(`${CAPBASE}/api/v1/prices/${encodeURIComponent(epic)}${q}`, { headers: { CST, 'X-SECURITY-TOKEN': SEC } });
-    if (FULLTEST) { let t = ''; try { t = r.ok ? '' : (await r.clone().text()).slice(0, 160); } catch (e) { } console.log(`  page ${p} ${epic} ${tf} ${q.replace(/&max=\d+/, '')} -> ${r.status} ${t}`); }
-    if (!r.ok) { if (p) break; throw Error('Capital.com ' + epic + ' ' + r.status); }
+    let txt = ''; if (!r.ok) { try { txt = await r.text(); } catch (e) { } }
+    if (FULLTEST) console.log(`  page ${p} ${epic} ${tf} ${q.replace(/&max=\d+/, '')} -> ${r.status} ${txt.slice(0, 120)}`);
+    if (!r.ok) {
+      if (!p) throw Error('Capital.com ' + epic + ' ' + r.status);
+      if (/daterange/i.test(txt) && span > 20 * ms && ++fails < 8) { span = Math.floor(span / 2); p--; continue; }
+      break;
+    }
     const j = await r.json();
-    if (FULLTEST) console.log(`    got ${(j.prices || []).length} candles, first ${(j.prices || [])[0] && (j.prices[0].snapshotTimeUTC || j.prices[0].snapshotTime)}`);
     const a = (j.prices || []).map(x => ({ t: Date.parse(String(x.snapshotTimeUTC || x.snapshotTime).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(x.snapshotTimeUTC || '') ? '' : 'Z')), o: px(x.openPrice), h: px(x.highPrice), l: px(x.lowPrice), c: px(x.closePrice) })).filter(k => isFinite(k.t) && isFinite(k.c));
-    const add = a.filter(k => !out.length || k.t < out[0].t); if (!add.length) break; out = add.concat(out); to = out[0].t - 1000; if (a.length < 20) break;
+    const add = a.filter(k => !out.length || k.t < out[0].t);
+    if (to && !add.length) { to -= span; if (++fails > 10) break; continue; } // a gap (weekend/holiday): step further back
+    if (!add.length) break;
+    out = add.concat(out); to = out[0].t - 1000;
+    if (!p && a.length < 20) break;
   }
+  if (FULLTEST) console.log(`    ${epic} ${tf}: ${out.length} candles from ${out[0] && iso(out[0].t)}`);
   const now = Date.now(); return out.filter(k => k.t + ms <= now);
 }
 async function series(m, tf, n) {
