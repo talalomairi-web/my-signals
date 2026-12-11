@@ -54,8 +54,10 @@ async function capital(epic, tf, n) {
     let q = `?resolution=${CAPRES[tf]}&max=${Math.min(1000, n)}`; if (to) q += `&from=${iso(to - 1000 * ms)}&to=${iso(to)}`;
     await sleep(150);
     const r = await fetch(`${CAPBASE}/api/v1/prices/${encodeURIComponent(epic)}${q}`, { headers: { CST, 'X-SECURITY-TOKEN': SEC } });
+    if (FULLTEST) { let t = ''; try { t = r.ok ? '' : (await r.clone().text()).slice(0, 160); } catch (e) { } console.log(`  page ${p} ${epic} ${tf} ${q.replace(/&max=\d+/, '')} -> ${r.status} ${t}`); }
     if (!r.ok) { if (p) break; throw Error('Capital.com ' + epic + ' ' + r.status); }
     const j = await r.json();
+    if (FULLTEST) console.log(`    got ${(j.prices || []).length} candles, first ${(j.prices || [])[0] && (j.prices[0].snapshotTimeUTC || j.prices[0].snapshotTime)}`);
     const a = (j.prices || []).map(x => ({ t: Date.parse(String(x.snapshotTimeUTC || x.snapshotTime).replace(' ', 'T') + (/Z|[+-]\d\d:?\d\d$/.test(x.snapshotTimeUTC || '') ? '' : 'Z')), o: px(x.openPrice), h: px(x.highPrice), l: px(x.lowPrice), c: px(x.closePrice) })).filter(k => isFinite(k.t) && isFinite(k.c));
     const add = a.filter(k => !out.length || k.t < out[0].t); if (!add.length) break; out = add.concat(out); to = out[0].t - 1000; if (a.length < 20) break;
   }
