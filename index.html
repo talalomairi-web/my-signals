@@ -231,8 +231,9 @@ function tradable(s){const ev=s.ev;if(!ev||!ev.current||s.news)return null;const
  if(c.strat==='bo'&&(st==='late'||c.age>5)){if(!pr||st==='stopped')return null;const px=s.live??ev.last.c,stop=c.stopNow,r=Math.abs(px-stop);if(c.d*(px-stop)<=0||r<0.3*(c.atr||r))return null;
   return{c:Object.assign({},c,{e:px,sl:stop,r,t:ev.last.t,sigT:c.t,joined:true}),st:'join'}}
  return st==='active'||st==='late'?{c,st}:null}
-function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,risk$=C.acct*C.risk/100,units=risk$/r,lots=Math.floor(units/m.cs*100)/100;
- return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.gate?s.ev.grade:'P',practice:!s.ev.gate,sigT:c.sigT||c.t,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
+function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,risk$=C.acct*(practice()?(C.prisk||2):C.risk)/100,units=risk$/r,lots=Math.floor(units/m.cs*100)/100;
+ const tpx=c.strat==='bo'&&practice()&&pTP()?c.e+c.d*pTP()*r:c.tp2;
+ return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:tpx,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.gate?s.ev.grade:'P',practice:!s.ev.gate,sigT:c.sigT||c.t,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
 
 /* ---------- scorecard ---------- */
 function stepTrade(t,h,l){if(t.st!=='open')return false;const b=t.k==='buy';
@@ -357,7 +358,7 @@ function card(m){const s=ST[m.id]||{};
  h+=`<div class="sig"><span class="badge">${badge}</span>${grade}</div>${state}`;
  h+=spark(L,p,s.live);
  if(p){h+=`<div class="lv"><div class="e"><span>Entry (${p.d>0?'buy':'sell'})</span><b>${f(p.e)}</b></div><div class="sl"><span>Stop-loss</span><b>${f(p.sl)}</b></div>`+
-   (p.strat==='bo'?`<div class="tp" style="grid-column:1/-1"><span>No fixed target · trailing stop now</span><b>${f(p.stopNow)}</b></div>`:p.tp1!=null?`<div class="tp"><span>Take-profit 1 · close half</span><b>${f(p.tp1)}</b></div><div class="tp"><span>Take-profit 2 · rest</span><b>${f(p.tp2)}</b></div>`:`<div class="tp" style="grid-column:1/-1"><span>Take-profit · close all</span><b>${f(p.tp2)}</b></div>`)+`</div>`;
+   (p.strat==='bo'?(p.tp2!=null?`<div class="tp"><span>Take-profit (${pTP()}R)</span><b>${f(p.tp2)}</b></div><div class="sl"><span>Trailing stop now</span><b>${f(p.stopNow)}</b></div>`:`<div class="tp" style="grid-column:1/-1"><span>No fixed target · trailing stop now</span><b>${f(p.stopNow)}</b></div>`):p.tp1!=null?`<div class="tp"><span>Take-profit 1 · close half</span><b>${f(p.tp1)}</b></div><div class="tp"><span>Take-profit 2 · rest</span><b>${f(p.tp2)}</b></div>`:`<div class="tp" style="grid-column:1/-1"><span>Take-profit · close all</span><b>${f(p.tp2)}</b></div>`)+`</div>`;
   if(p.strat==='bo')h+=`<p class="small mute" style="margin:6px 0 0">Each day, move the stop to the 20-day ${p.d>0?'low':'high'} (shown above). Close when it's hit — winners can run for weeks.</p>`;
   else if(p.tp1!=null)h+=`<p class="small mute" style="margin:6px 0 0">When take-profit 1 is hit, close half and move the stop to the entry price.</p>`;
   if(cv){const ci=CI[m.cap]||{},z=capSize(m,p),mn=ci.min||0,low=mn&&z<mn;h+=`<div class="lots">Capital.com: <b>${low?'too small':qty(z)+' '+esc(m.unit||'units')}</b> · Exness: <b>${p.lots>=0.01?p.lots.toFixed(2)+' lots':'too small'}</b> <span class="mute small">risks ≈ $${p.risk$.toFixed(2)}</span></div>`+(low?`<p class="small" style="color:var(--acc);margin:4px 0 0">Capital.com's smallest size here (${qty(mn)}) risks more than ${C.risk}% — skip or raise the balance in Settings.</p>`:'')+`<div class="row"><button type="button" data-copyc="${m.id}">Copy for Capital.com</button><button type="button" data-copy="${m.id}">Copy for Exness</button></div>`}
@@ -395,8 +396,9 @@ const render=()=>{renderChrome();renderCards();renderScore()};
 /* ---------- auto-trading: Capital.com DEMO account only ---------- */
 const AUTO=Object.assign({on:false,day:'',dayStart:0,count:0,halt:'',trades:[],log:[]},LS.get('ms-auto',{}));
 const saveAuto=()=>{AUTO.trades=AUTO.trades.slice(0,50);AUTO.log=AUTO.log.slice(0,12);LS.set('ms-auto',AUTO)};
-const LIM_NORMAL={risk:1,maxOpen:1,maxDay:3,dayLoss:3},LIM_PRACTICE={risk:1,maxOpen:5,maxDay:10,dayLoss:3}; // % of balance, open trades, trades per day, % daily loss
-const lim=()=>practice()?LIM_PRACTICE:LIM_NORMAL;
+const LIM_NORMAL={risk:1,maxOpen:1,maxDay:3,dayLoss:3},LIM_PRACTICE={risk:2,maxOpen:5,maxDay:10,dayLoss:10}; // % of balance, open trades, trades per day, % daily loss
+const lim=()=>practice()?Object.assign({},LIM_PRACTICE,{risk:C.prisk||2}):LIM_NORMAL;
+const pTP=()=>practice()?(C.ptp==null?3:+C.ptp):0; // practice take-profit in R (0 = trailing stop only)
 const isDemo=()=>CAP.env==='demo'&&capBase().includes('demo-api');
 const today=()=>new Date().toLocaleDateString('en-CA');
 function alog(t){if(AUTO.log[0]&&AUTO.log[0].m===t)return;AUTO.log.unshift({t:Date.now(),m:t});saveAuto();renderNow()}
@@ -427,16 +429,16 @@ async function autoRun(m,s,p){
   if(AUTO.trades.filter(t=>t.open).length>=lim().maxOpen){alog(`Waiting: ${lim().maxOpen} trade${lim().maxOpen>1?'s are':' is'} already open.`);return}
   const pos=await capReq('GET','/api/v1/positions');if((pos.positions||[]).some(x=>x.market&&x.market.epic===m.cap)){AUTO.done[autoKey(m,p)]=Date.now();saveAuto();alog(`Skipped ${m.name}: a ${m.cap} position is already open.`);return}
   await capInfo(true);const ci=CI[m.cap]||{};
-  const risk$=acc.eq*Math.min(C.risk,lim().risk)/100,ls=ci.lot>0?ci.lot:1;let z=stepSz(risk$/p.r/ls,ci);
+  const risk$=acc.eq*(practice()?lim().risk:Math.min(C.risk,lim().risk))/100,ls=ci.lot>0?ci.lot:1;let z=stepSz(risk$/p.r/ls,ci);
   if(!(z>0)||(ci.min&&z<ci.min)){alog(`Skipped ${m.name}: smallest size on Capital.com risks more than ${Math.min(C.risk,lim().risk)}% ($${risk$.toFixed(2)}).`);return}
   const px=p.d>0?ci.ask:ci.bid;if(px&&(p.d>0?px<=p.sl:px>=p.sl)){alog(`Skipped ${m.name}: price is already past the stop.`);return}
-  let parts=[[z,p.strat==='bo'?null:p.tp2]];
+  let parts=[[z,p.tp2!=null?p.tp2:null]];
   if(p.tp1!=null&&p.strat!=='bo'){const z1=stepSz(z/2,ci),z2=stepSz(z-z1,ci);if(z1>0&&z2>0&&(!ci.min||(z1>=ci.min&&z2>=ci.min)))parts=[[z1,p.tp1],[z2,p.tp2]]}
   const deals=[];
   for(const[sz,tp]of parts){const body={epic:m.cap,direction:p.d>0?'BUY':'SELL',size:sz,guaranteedStop:false,stopLevel:rnd(p.stopNow,ci)};if(tp!=null)body.profitLevel=rnd(tp,ci);const j=await capReq('POST','/api/v1/positions',body);
    const c=await confirmDeal(j.dealReference);deals.push({id:c.id,size:sz,tp:tp!=null?rnd(tp,ci):null})}
-  AUTO.done[autoKey(m,p)]=Date.now();AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:p.tp2!=null?rnd(p.tp2,ci):null,deals,be:false,open:true,t:Date.now(),strat:p.strat,sigT:p.sigT||p.t,tf:C.tf,practice:!!p.practice});saveAuto();
-  const tgt=p.strat==='bo'?'trailing stop, no fixed target':'target '+fp(p.tp2);
+  AUTO.done[autoKey(m,p)]=Date.now();AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:p.tp2!=null?rnd(p.tp2,ci):null,r0:p.r,deals,be:false,open:true,t:Date.now(),strat:p.strat,sigT:p.sigT||p.t,tf:C.tf,practice:!!p.practice});saveAuto();
+  const tgt=p.strat==='bo'?(p.tp2!=null?'take-profit '+fp(p.tp2)+' + trailing stop':'trailing stop, no fixed target'):'target '+fp(p.tp2);
   alog(`Opened ${p.d>0?'BUY':'SELL'} ${m.name} ${deals.map(x=>x.size).join(' + ')} on Demo. Stop ${fp(p.stopNow)}, ${tgt}.`);
   notify(`Demo trade opened: ${p.d>0?'BUY':'SELL'} ${m.name}`,`Size ${deals.map(x=>x.size).join(' + ')} · stop ${fp(p.stopNow)} · ${tgt}`,p.d>0)}
  catch(e){alog(`Order for ${m.name} failed: ${e.message}`)}
@@ -449,7 +451,8 @@ async function autoWatchRun(){if(!AUTO.trades.some(t=>t.open)&&!AUTO.on)return;i
    if(!live.length){t.open=false;alog(`${t.name} trade closed on Capital.com.`);notify(`Demo trade closed: ${t.name}`,'Check the result in Capital.com',true);continue}
    if(t.strat==='bo'){const ev=ST[t.mid]&&ST[t.mid].ev,cur=ev&&ev.strategy==='breakout'?ev.current:null,ci=CI[t.epic]||{};
     if(ev&&ev.strategy==='breakout'&&(!cur||cur.t!==t.sigT)){for(const d of live){try{await capReq('DELETE','/api/v1/positions/'+encodeURIComponent(d.id))}catch(e){}}t.open=false;alog(`${t.name}: daily close beyond the 20-day channel — trade closed.`);notify(`Demo trade closed: ${t.name}`,'The trend ended (20-day channel exit)',true);continue}
-    if(cur){const ns=rnd(cur.stopNow,ci);if(t.d*(ns-t.sl)>0){for(const d of live){try{await capReq('PUT','/api/v1/positions/'+encodeURIComponent(d.id),{guaranteedStop:false,stopLevel:ns})}catch(e){alog('Could not move the stop: '+e.message)}}t.sl=ns;alog(`${t.name}: trailing stop moved to ${fp(ns)}.`)}}
+    if(pTP()&&live.some(d=>d.tp==null)){const r0=t.r0||Math.abs(t.e-t.sl),tp=rnd(t.e+t.d*pTP()*r0,ci);for(const d of live){if(d.tp!=null)continue;try{await capReq('PUT','/api/v1/positions/'+encodeURIComponent(d.id),{guaranteedStop:false,stopLevel:t.sl,profitLevel:tp});d.tp=tp;t.tp2=tp;alog(`${t.name}: take-profit set at ${fp(tp)}.`)}catch(e){alog('Could not set the take-profit: '+e.message)}}}
+    if(cur){const ns=rnd(cur.stopNow,ci);if(t.d*(ns-t.sl)>0){for(const d of live){const body={guaranteedStop:false,stopLevel:ns};if(d.tp!=null)body.profitLevel=d.tp;try{await capReq('PUT','/api/v1/positions/'+encodeURIComponent(d.id),body)}catch(e){alog('Could not move the stop: '+e.message)}}t.sl=ns;alog(`${t.name}: trailing stop moved to ${fp(ns)}.`)}}
     continue}
    if(!t.be&&t.tp1!=null){const q=have.get(live[0].id),mk=q.market||{},px=t.d>0?+mk.bid:+mk.offer;
     const tp1Done=t.deals.length>1&&!have.has(t.deals[0].id)||(px&&(t.d>0?px>=t.tp1:px<=t.tp1));
@@ -473,11 +476,12 @@ function autoPanel(){const open=AUTO.trades.filter(t=>t.open),ok=capOn()&&isDemo
  if(!ok&&!AUTO.on)h+=`<p class="small mute" style="margin:6px 0 0">Connect Capital.com with Account = <b>Demo</b> in Settings to use this. Live accounts are blocked.</p>`;
  else{h+=`<p class="small mute" style="margin:6px 0 0">Takes grade A/B signals by itself (on the 1 day chart: breakouts with a trailing stop). Risk ${Math.min(C.risk,lim().risk)}% per trade · up to ${lim().maxOpen} open at a time · max ${lim().maxDay} a day · pauses after −${lim().dayLoss}% in a day. Runs only while this app is open.</p>`;
   h+=`<label style="display:flex;align-items:center;gap:10px;margin:8px 0 0;color:var(--ink);font-size:14px"><input type="checkbox" id="autoPractice" ${C.practice?'checked':''} style="width:22px;height:22px;min-height:0;accent-color:var(--acc)"> Practice mode — also trade setups that failed the history test, join trends already running, up to ${LIM_PRACTICE.maxOpen} trades at once</label>`;
+  if(C.practice)h+=`<div class="sg" style="margin:8px 0 0"><label>Risk per trade (demo)<select id="pRisk">${[1,2,3,5].map(v=>`<option value="${v}"${(C.prisk||2)==v?' selected':''}>${v}% of balance</option>`).join('')}</select></label><label>Take-profit<select id="pTp">${[[0,'Trailing stop only'],[2,'2R (2 × risk)'],[3,'3R (3 × risk)'],[5,'5R (5 × risk)']].map(([v,l])=>`<option value="${v}"${(C.ptp==null?3:+C.ptp)==v?' selected':''}>${l}</option>`).join('')}</select></label></div>`;
   h+=`<p class="small" style="margin:6px 0 0">Today: ${AUTO.day===today()?AUTO.count:0} of ${lim().maxDay} trades${AUTO.halt===today()?' · <span style="color:var(--acc)">paused (daily loss limit)</span>':''}${open.length?` · open: ${open.map(t=>`${t.d>0?'BUY':'SELL'} ${esc(t.name)}${t.be?' (stop at entry)':''}`).join(', ')}`:''}</p>`}
  h+=`<div class="row">${AUTO.on?`<button type="button" id="autoStop">Stop auto-trading</button>`:`<button type="button" class="pri" id="autoStart"${ok?'':' disabled style="opacity:.5"'}>Start auto-trading</button>`}${open.length?`<button type="button" id="autoClose"${closing?' disabled':''} style="${Date.now()-closeArm<5000?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${closing?'Closing…':Date.now()-closeArm<5000?'Tap again to close all':'Close open demo trades'}</button>`:''}</div>`;
  if(AUTO.log.length)h+=`<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer;min-height:32px;display:flex;align-items:center">Activity (${AUTO.log.length})</summary>${AUTO.log.map(x=>`<p class="small" style="margin:4px 0"><span class="mute">${hm(x.t)}</span> ${esc(x.m)}</p>`).join('')}</details>`;
  return h+'</div>'}
-$('#now').addEventListener('change',e=>{if(e.target.id!=='autoPractice')return;C.practice=e.target.checked;save();alog(C.practice?'Practice mode on: all setups count, and running trends can be joined.':'Practice mode off: only grade A/B signals.');renderCards();for(const m of C.mk){const s=ST[m.id];if(s)checkFire(m,s)}});
+$('#now').addEventListener('change',e=>{if(e.target.id==='pRisk'){C.prisk=+e.target.value;save();alog(`Practice risk per trade: ${C.prisk}%.`);renderCards();return}if(e.target.id==='pTp'){C.ptp=+e.target.value;save();alog(C.ptp?`Practice take-profit: ${C.ptp}R (added to open trades too).`:'Practice take-profit off: trailing stop only.');renderCards();autoWatch();return}if(e.target.id!=='autoPractice')return;C.practice=e.target.checked;save();alog(C.practice?'Practice mode on: all setups count, and running trends can be joined.':'Practice mode off: only grade A/B signals.');renderCards();for(const m of C.mk){const s=ST[m.id];if(s)checkFire(m,s)}});
 $('#now').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
  if(b.id==='autoStart'){if(!isDemo()||!capOn())return;AUTO.on=true;saveAuto();alog('Auto-trading started.');for(const m of C.mk){const s=ST[m.id];if(s){const p=plan(m,s);if(p&&(p.st==='active'||p.st==='join'))await autoOnSignal(m,s,p)}}}
  else if(b.id==='autoStop'){AUTO.on=false;saveAuto();alog('Auto-trading stopped. Open trades keep their stop-loss and take-profit.')}
@@ -572,7 +576,7 @@ $('#grid').addEventListener('focusout',()=>setTimeout(()=>{if(pendR)renderCards(
 $('#grid').addEventListener('click',e=>{const c=e.target.closest('[data-cal],[data-calr]');if(!c)return;const id=c.dataset.cal||c.dataset.calr,m=C.mk.find(x=>x.id===id),s=ST[id];if(!m)return;
  if(c.dataset.calr){m.off=0}else{const v=+$('#cal-'+id).value,feed=s&&(s.live??(s.ev&&s.ev.last.c));if(!(v>0)||!feed)return;const o=v-feed-(s.alt?(m.altOff||0):0);if(Math.abs(v-feed)/feed>.05){$('#cal-'+id).value='';$('#cal-'+id).placeholder='Over 5% away — check symbol';return}m.off=+o.toFixed(6)}
  save();CAL.delete(id);document.activeElement&&document.activeElement.blur();pendR=false;renderCards();renderScore()});
-const tpText=(p,f)=>p.strat==='bo'?`No take-profit. Each day move the stop to the 20-day ${p.d>0?'low':'high'} (now ${f(p.stopNow)}).`:p.tp1!=null?`Take-profit 1 (close half): ${f(p.tp1)}\nTake-profit 2 (rest): ${f(p.tp2)}\nAfter take-profit 1: move stop to ${f(p.e)}`:`Take-profit: ${f(p.tp2)}`;
+const tpText=(p,f)=>p.strat==='bo'?(p.tp2!=null?`Take-profit: ${f(p.tp2)}\n`:'No take-profit. ')+`Each day move the stop to the 20-day ${p.d>0?'low':'high'} (now ${f(p.stopNow)}).`:p.tp1!=null?`Take-profit 1 (close half): ${f(p.tp1)}\nTake-profit 2 (rest): ${f(p.tp2)}\nAfter take-profit 1: move stop to ${f(p.e)}`:`Take-profit: ${f(p.tp2)}`;
 async function copyTxt(b,txt,label){try{await navigator.clipboard.writeText(txt);b.textContent='Copied ✓'}catch(err){b.textContent='Copy blocked'}setTimeout(()=>b.textContent=label,2000)}
 $('#grid').addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const m=C.mk.find(x=>x.id===b.dataset.copy),s=ST[m.id],p=plan(m,s);if(!p)return;
  const o=effOff(m),f=x=>fp(x+o);copyTxt(b,`${p.d>0?'BUY':'SELL'} ${m.sym}  ${Math.max(p.lots,0.01).toFixed(2)} lots\nEntry: ${f(p.e)}\nStop-loss: ${f(p.sl)}\n${tpText(p,f)}`,'Copy for Exness')});
