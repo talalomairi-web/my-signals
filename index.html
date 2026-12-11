@@ -194,12 +194,16 @@ async function capFetch(path){const now=Date.now(),w=capNext-now;capNext=Math.ma
  const go=()=>fetch(capBase()+path,{headers:{'X-SECURITY-TOKEN':CS.sec,'CST':CS.cst}});
  let r=await go();if(r.status===401){await capLogin();if(!CS.cst)throw Error('Capital.com session ended');r=await go()}return r}
 const isoS=t=>new Date(t).toISOString().slice(0,19);
-async function getCap(epic,tf,total){const ms=tfMs(tf),px=o=>o?+(o.bid??o.ask):NaN;let out=[],to=0;total=total||1000;
- for(let p=0;p<Math.ceil(total/1000);p++){let q=`?resolution=${CAPRES[tf]}&max=1000`;if(to)q+=`&from=${isoS(to-1000*ms)}&to=${isoS(to)}`;
+async function getCap(epic,tf,total){const ms=tfMs(tf),px=o=>o?+(o.bid??o.ask):NaN;let out=[],to=0,span=1000*ms,fails=0;total=total||1000;
+ for(let p=0;p<40&&out.length<total;p++){let q=`?resolution=${CAPRES[tf]}&max=${Math.min(1000,total)}`;if(to)q+=`&from=${isoS(to-span)}&to=${isoS(to)}`;
   const r=await capFetch(`/api/v1/prices/${encodeURIComponent(epic)}${q}`);
-  if(!r.ok){if(p)break;if(r.status===404||r.status===400)throw Error(`Capital.com has no market called "${epic}" — fix it in Settings → Markets`);throw Error('Capital.com '+r.status)}
+  if(!r.ok){let t='';try{t=await r.text()}catch(e){}
+   if(!p){if(r.status===404||r.status===400)throw Error(`Capital.com has no market called "${epic}" — fix it in Settings → Markets`);throw Error('Capital.com '+r.status)}
+   if(/daterange/i.test(t)&&span>20*ms&&++fails<8){span=Math.floor(span/2);p--;continue}break}
   const j=await r.json();const a=(j.prices||[]).map(x=>({t:Date.parse(String(x.snapshotTimeUTC||x.snapshotTime).replace(' ','T')+(/Z|[+-]\d\d:?\d\d$/.test(x.snapshotTimeUTC||'')?'':'Z')),o:px(x.openPrice),h:px(x.highPrice),l:px(x.lowPrice),c:px(x.closePrice),v:+(x.lastTradedVolume||0)})).filter(k=>isFinite(k.t)&&isFinite(k.c));
-  const add=a.filter(k=>!out.length||k.t<out[0].t);if(!add.length)break;out=add.concat(out);to=out[0].t-1000;if(a.length<20)break}
+  const add=a.filter(k=>!out.length||k.t<out[0].t);
+  if(to&&!add.length){to-=span;if(++fails>10)break;continue}
+  if(!add.length)break;out=add.concat(out);to=out[0].t-1000;if(!p&&a.length<20)break}
  const now=Date.now();return out.filter(k=>k.t+ms<=now)}
 async function calibAlt(m,R,tf){if(!m.alt)return;try{const B=await getBinance(m.alt,tf,5),bl=B[B.length-1],tl=R[R.length-1];if(bl&&tl&&Math.abs(bl.t-tl.t)<tfMs(tf)){m.altOff=+(tl.c-bl.c).toFixed(6);save()}}catch(e){}}
 async function series(m,tf,s,total){if(capOn()&&m.cap){const R=await getCap(m.cap,tf,total);if(s){s.alt=false;s.via='cap'}return R}
