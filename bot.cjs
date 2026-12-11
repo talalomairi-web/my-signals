@@ -96,6 +96,7 @@ async function series(m, tf, n) {
       S.seen[m.id] = R[R.length - 1].t; S.fail[m.id] = 0; ok.push(m.name);
       const c = ev.current, news = E.newsBlock(TF);
       console.log(`${m.name}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} grade ${ev.grade}; setup ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'none'}`);
+      if (FULLTEST && env.STRATEGY === 'breakout') { const b = E.evaluateBreakout(R, { spread: m.spr || 5e-4 }), B = b.stats, O = b.oosStats; console.log(`  ${m.name} BREAKOUT ${TF}: ${B.n} trades, win ${Math.round(B.win * 100)}%, ${fR(B.exp)} each, pf ${B.pf.toFixed(2)}, t ${b.tscore.toFixed(2)}, recent ${O.n} ${fR(O.exp)}, maxDD ${B.dd.toFixed(1)}R -> grade ${b.grade}`); continue; }
       if (FULLTEST) { console.log(`  ${m.name} detail: win ${Math.round(ev.stats.win * 100)}% pf ${ev.stats.pf.toFixed(2)} t ${ev.tscore.toFixed(2)} recent ${ev.oosStats.n} ${fR(ev.oosStats.exp)} exit ${ev.profile}`); continue; }
       if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, R[R.length - 1].c) !== 'active') continue;
       const key = m.id + ':' + TF + ':' + c.t; if (S.sent[key]) continue;

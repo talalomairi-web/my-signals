@@ -8,6 +8,10 @@ on:
         description: 'Test a timeframe (15m, 1h, 4h, 1d) without sending alerts'
         required: false
         default: ''
+      strategy:
+        description: 'Test strategy (pullback or breakout)'
+        required: false
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -32,6 +36,7 @@ jobs:
           CAP_ENV: demo
           TIMEFRAME: ${{ inputs.timeframe || '4h' }}
           FULL: ${{ inputs.timeframe }}
+          STRATEGY: ${{ inputs.strategy }}
           ACCOUNT: '333'
           RISK: '1'
           APP_URL: https://talalomairi-web.github.io/my-signals/

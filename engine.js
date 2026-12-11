@@ -231,6 +231,47 @@
   function fmtR(x) { return (x >= 0 ? '+' : '') + x.toFixed(2) + 'R'; }
 
 
+
+  /* ---------- strategy 2: channel breakout trend-following (classic "turtle" rules, fixed in advance) ----------
+     Buy when a candle closes above the highest high of the previous 55 candles (sell: below the lowest low).
+     Stop-loss 2 x ATR(20). No fixed target: exit when price closes below the lowest low of the last 20 candles
+     (sell: above the highest high), so winners can run. */
+  const BO = { entry: 55, exit: 20, stopAtr: 2 };
+  function breakoutAt(X, i, at20) {
+    if (i < BO.entry + 1 || at20[i] == null) return null;
+    let hi = -Infinity, lo = Infinity; for (let k = i - BO.entry; k < i; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+    const c = X.c[i], d = c > hi ? 1 : c < lo ? -1 : 0; if (!d) return null;
+    const r = BO.stopAtr * at20[i];
+    return { i, t: X.t[i], d, e: c, sl: c - d * r, r, atr: at20[i], checks: [d > 0 ? 'Closed above the highest high of the last 55 candles' : 'Closed below the lowest low of the last 55 candles', 'Stop 2 x ATR; exit on a 20-candle opposite break'] };
+  }
+  function exitLevel(X, j, d) { let v = d > 0 ? Infinity : -Infinity; for (let k = j - BO.exit; k < j; k++) v = d > 0 ? Math.min(v, X.l[k]) : Math.max(v, X.h[k]); return v; }
+  function simBreakout(X, s, costR) {
+    for (let j = s.i + 1; j < X.c.length; j++) {
+      if (s.d > 0 ? X.l[j] <= s.sl : X.h[j] >= s.sl) return { r: -1 - costR, j, st: 'sl' };
+      const ex = exitLevel(X, j, s.d);
+      if (s.d > 0 ? X.c[j] < ex : X.c[j] > ex) return { r: s.d * (X.c[j] - s.e) / s.r - costR, j, st: 'exit' };
+    }
+    return null;
+  }
+  function evaluateBreakout(R, opt) {
+    opt = opt || {}; const X = prep(R), n = X.c.length, at20 = atr(X.h, X.l, X.c, 20), spread = opt.spread || 0;
+    const res = { strategy: 'breakout', n, trades: [], gate: false, grade: 'C', why: '', current: null, tscore: 0, profile: 'BO' };
+    if (n < 200) { res.why = 'Not enough price history to test this market yet.'; res.stats = stats([]); res.oosStats = stats([]); res.isStats = stats([]); return res; }
+    const split = Math.floor(n * 0.6); let busyTo = -1;
+    for (let i = BO.entry + 1; i < n - 1; i++) {
+      if (i <= busyTo) continue; const s = breakoutAt(X, i, at20); if (!s) continue;
+      const z = simBreakout(X, s, spread * s.e / s.r); if (!z) break;
+      res.trades.push({ i, t: s.t, d: s.d, oos: i >= split, out: { BO: z } }); busyTo = z.j;
+    }
+    const rs = res.trades.map(t => t.out.BO.r);
+    res.stats = stats(rs); res.isStats = stats(res.trades.filter(t => !t.oos).map(t => t.out.BO.r)); res.oosStats = stats(res.trades.filter(t => t.oos).map(t => t.out.BO.r));
+    const S = res.stats, O = res.oosStats;
+    if (rs.length > 2) { const m = S.exp, sd = Math.sqrt(rs.reduce((a, b) => a + (b - m) ** 2, 0) / (rs.length - 1)); res.tscore = sd ? m / (sd / Math.sqrt(rs.length)) : 0; }
+    res.gate = S.n >= 15 && res.tscore >= 1.5 && S.pf >= 1.3 && O.n >= 5 && O.exp > 0;
+    res.grade = !res.gate ? 'C' : (res.tscore >= 2.2 && S.exp >= 0.2 && O.exp >= 0.1) ? 'A' : 'B';
+    return res;
+  }
+
   /* ---------- shared settings: markets, timeframes, news calendar ---------- */
   const TFMS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
   const HI = { '15m': '1h', '1h': '4h', '4h': '1d', '1d': null };
@@ -253,6 +294,6 @@
   const nextNews = now => EVENTS.find(e => e.t > (now || Date.now()) - 30 * 6e4);
   function newsBlock(tf, now) { now = now || Date.now(); const w = NEWSWIN[tf] || [120, 30]; return EVENTS.find(e => e.t - now < w[0] * 6e4 && now - e.t < w[1] * 6e4) || null; }
 
-  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock };
+  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, evaluateBreakout, BO };
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine; else root.Engine = Engine;
 })(typeof self !== 'undefined' ? self : this);
