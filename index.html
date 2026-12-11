@@ -90,6 +90,14 @@ ol.steps{padding-left:20px;font-size:14px;margin:6px 0}ol.steps li{margin:4px 0}
 </section>
 
 <details class="box" id="how"><summary>How the signals work</summary>
+  <p style="margin:6px 0 2px"><b>1 day chart — breakout strategy</b></p>
+  <ol class="steps">
+    <li><b>Buy</b> when a day closes above the highest high of the last 55 days. <b>Sell</b> when it closes below the lowest low.</li>
+    <li><b>Stop</b> 2 × the average daily range away. No fixed target.</li>
+    <li><b>Trail</b>: each day move the stop to the 20-day low (buys) or high (sells). Most trades are small losses; a few big trends pay for them.</li>
+    <li>Same history test as below: only markets where it clearly worked are shown as trades.</li>
+  </ol>
+  <p style="margin:10px 0 2px"><b>15m / 1h / 4h — pullback strategy</b></p>
   <ol class="steps">
     <li><b>Trend first.</b> Only buys in an uptrend and sells in a downtrend (50 and 200 averages), and the bigger timeframe must agree.</li>
     <li><b>Strong enough.</b> Trend strength (ADX) must be 18 or more — no trading in flat, choppy markets.</li>
@@ -156,8 +164,8 @@ const TF=[['15m','15min'],['1h','1h'],['4h','4h'],['1d','1day']];
 const tfMs=t=>E.TFMS[t];const HI=E.HI;
 const LTN=3000,HTN=1000; // candles used for the history test / for the bigger timeframe
 const DEF=E.DEF;
-const C=Object.assign({tf:'4h',acct:1000,risk:1,key:'',mk:DEF},LS.get('ms-cfg',{}));
-if(!E.TFMS[C.tf]||!C.v2tf){C.tf='4h';C.v2tf=1}
+const C=Object.assign({tf:'1d',acct:1000,risk:1,key:'',mk:DEF},LS.get('ms-cfg',{}));
+if(!E.TFMS[C.tf]||(C.v2tf||0)<2){C.tf='1d';C.v2tf=2}
 const save=()=>LS.set('ms-cfg',C);
 const CAP=Object.assign({env:'live',key:'',id:'',pw:'',on:false},LS.get('ms-cap',{}));if(!CAP.v2){CAP.env='live';CAP.v2=1;LS.set('ms-cap',CAP)}
 const CS={cst:'',sec:'',st:'',busy:false,stream:'',fail:false,tryAt:0};
@@ -220,20 +228,22 @@ const spreadOf=m=>{const ci=viaCap(m)&&CI[m.cap];if(ci&&ci.bid>0&&ci.ask>ci.bid)
 // a setup the user can still act on: passed the history test, no news, not stopped / not already at target
 function tradable(s){const ev=s.ev;if(!ev||!ev.current||!ev.gate||s.news)return null;const st=E.entryState(ev.current,s.live);return st==='active'||st==='late'?{c:ev.current,st}:null}
 function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,risk$=C.acct*C.risk/100,units=risk$/r,lots=Math.floor(units/m.cs*100)/100;
- return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.grade,pname:c.pname,t:c.t}}
+ return{d:c.d,e:c.e,sl:c.sl,tp1:c.tp1,tp2:c.tp2,r,f:c.f,t1:c.t1,t2:c.t2,units,lots,risk$,minRisk:0.01*m.cs*r,st:T.st,grade:s.ev.grade,pname:c.pname,t:c.t,strat:c.strat||'pb',trail:c.trail,stopNow:c.stopNow!=null?c.stopNow:c.sl,age:c.age}}
 
 /* ---------- scorecard ---------- */
 function stepTrade(t,h,l){if(t.st!=='open')return false;const b=t.k==='buy';
+ if(t.strat==='bo'){if(b?l<=t.sl:h>=t.sl){t.r=(b?1:-1)*(t.sl-t.e)/t.r1;t.st=t.r>0?'trail':'sl';t.end=Date.now();return true}return false}
  if(b?l<=t.sl:h>=t.sl){t.st=t.hit1?'be':'sl';t.r=t.hit1?t.f*t.t1:-1;t.end=Date.now();return true}
  if(!t.hit1&&t.f&&(b?h>=t.tp1:l<=t.tp1)){t.hit1=true;t.sl=t.e;return true}
  if(b?h>=t.tp2:l<=t.tp2){t.st='tp2';t.r=t.f?t.f*t.t1+(1-t.f)*t.t2:t.t2;t.end=Date.now();return true}return false}
 function liveR(t,p){const d=t.k==='buy'?1:-1,mv=d*(p-t.e)/t.r1;return t.hit1?t.f*t.t1+(1-t.f)*mv:mv}
 const feedOf=m=>viaCap(m)?'cap':'other';
 function trackCandles(m,R){let ch=false;const fd=feedOf(m);for(const t of TR){if(t.mid!==m.id||t.tf!==C.tf||t.st!=='open'||(t.feed||'other')!==fd)continue;
- for(const c of R){if(c.t<=t.from||c.t<=(t.seen||0))continue;ch=stepTrade(t,c.h,c.l)||ch;t.seen=c.t;if(t.st!=='open')break}
- if(t.st==='open'&&R.length&&(R[R.length-1].t-t.from)/tfMs(t.tf)>120){t.st='exp';t.r=liveR(t,R[R.length-1].c);t.end=Date.now();ch=true}}
+ for(let j=0;j<R.length;j++){const c=R[j];if(c.t<=t.from||c.t<=(t.seen||0))continue;ch=stepTrade(t,c.h,c.l)||ch;t.seen=c.t;if(t.st!=='open')break;
+  if(t.strat==='bo'&&j>=20){const d=t.k==='buy'?1:-1;let x=d>0?Infinity:-Infinity;for(let k=j-19;k<=j;k++)x=d>0?Math.min(x,R[k].l):Math.max(x,R[k].h);if(d*(x-t.sl)>0){t.sl=x;ch=true}}}
+ if(t.st==='open'&&t.strat!=='bo'&&R.length&&(R[R.length-1].t-t.from)/tfMs(t.tf)>120){t.st='exp';t.r=liveR(t,R[R.length-1].c);t.end=Date.now();ch=true}}
  if(ch)saveTR();return ch}
-function addTrade(m,p){TR.unshift({feed:feedOf(m),off:effOff(m),id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),mid:m.id,sym:m.sym,tf:C.tf,k:p.d>0?'buy':'sell',lab:(p.d>0?'BUY':'SELL')+' · '+p.grade,e:p.e,sl:p.sl,tp1:p.tp1,tp2:p.tp2,f:p.f,t1:p.t1,t2:p.t2,r1:p.r,t:Date.now(),from:p.t,st:'open',hit1:false});saveTR()}
+function addTrade(m,p){TR.unshift({feed:feedOf(m),off:effOff(m),id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),mid:m.id,sym:m.sym,tf:C.tf,k:p.d>0?'buy':'sell',lab:(p.d>0?'BUY':'SELL')+' · '+p.grade,e:p.e,sl:p.sl,tp1:p.tp1,tp2:p.tp2,f:p.f,t1:p.t1,t2:p.t2,r1:p.r,strat:p.strat,t:Date.now(),from:p.t,st:'open',hit1:false});saveTR()}
 
 /* ---------- formatting ---------- */
 const qty=u=>u>=1000?Math.round(u).toLocaleString('en-US'):u>=1?u.toFixed(2):u.toFixed(3);
@@ -295,7 +305,7 @@ async function update(m,force){const s=ST[m.id]||(ST[m.id]={});const cp=capOn()&
  try{const R=await series(m,C.tf,s,LTN);if(R.length<260)throw Error(`Not enough price history yet (${R.length} candles)`);
   const hi=HI[C.tf];
   if(hi&&(!s.H||s.hTf!==hi||now>=(s.hNext||0)+5e3||s.hVia!==s.via)){try{const H=await series(m,hi,null,HTN);if(H.length){s.H=H;s.hTf=hi;s.hVia=s.via;s.hNext=H[H.length-1].t+2*tfMs(hi)}}catch(e){}}
-  s.ev=E.evaluate(R,hi?s.H:null,{ms,hms:hi?tfMs(hi):0,spread:spreadOf(m)});s.err=null;s.next=R[R.length-1].t+2*ms;s.src=s.via;
+  s.ev=E.evaluateFor(C.tf,R,hi?s.H:null,{ms,hms:hi?tfMs(hi):0,spread:spreadOf(m)});s.err=null;s.next=R[R.length-1].t+2*ms;s.src=s.via;
   if(trackCandles(m,R))renderScore();
   checkFire(m,s)}
  catch(e){s.err=(e.message||'Could not load data')+' — retrying'}}
@@ -321,7 +331,7 @@ function spark(L,p,live){const v=L.closes.concat(live!=null?[live]:[]),lv=p?[p.s
 const capSize=(m,p)=>{const s=CI[m.cap]||{},ls=s.lot>0?s.lot:1,inc=s.inc>0?s.inc:0;let z=p.units/ls;if(inc)z=Math.floor(z/inc+1e-9)*inc;return z};
 function testLine(ev){const S=ev.stats;if(!S||!S.n)return`<div class="test">${esc(ev.why||'Testing this market…')}</div>`;const O=ev.oosStats,c=x=>x>0?'g':'r';
  return`<div class="test">Tested here: <b>${S.n}</b> past trades · <b>${Math.round(S.win*100)}%</b> won · <b class="${c(S.exp)}">${fR(S.exp)}</b> per trade${O.n?` · recent ${O.n}: <b class="${c(O.exp)}">${fR(O.exp)}</b>`:''}${ev.gate?'':`<br><span style="color:var(--acc)">${esc(ev.why)}</span>`}</div>`}
-function waitMsg(ev){const L=ev.last;if(!L)return'';const hiTf=HI[C.tf],d=L.trend,h=L.htf;
+function waitMsg(ev){const L=ev.last;if(!L)return'';if(ev.strategy==='breakout')return`Waiting for a daily close above ${fp(L.hi55)} (55-day high) to buy, or below ${fp(L.lo55)} (55-day low) to sell.`;const hiTf=HI[C.tf],d=L.trend,h=L.htf;
  if(!d)return'No clear trend — stay out.';const w=d>0?'Uptrend':'Downtrend';
  if(hiTf&&h!=null&&h!==d)return`${w} on ${C.tf}, but the ${hiTf} trend ${h?'points the other way':'is unclear'} — stay out.`;
  if(L.adx!=null&&L.adx<18)return`${w}, but weak (ADX ${Math.floor(L.adx)}) — stay out.`;
@@ -332,8 +342,9 @@ function card(m){const s=ST[m.id]||{};
  const ev=s.ev,L=ev.last,cv=viaCap(m),off=effOff(m),f=x=>fp(x+off),px=s.live??L.c,ch=(px/L.prev-1)*100,cur=ev.current,st=cur?E.entryState(cur,s.live):'none',p=plan(m,s);
  let cls='wait',badge='NO TRADE',grade='',state='';
  if(p){cls=p.d>0?'buy':'sell';badge=p.d>0?'BUY':'SELL';grade=`<span class="grade ${p.grade}">Grade ${p.grade}</span>`;
-  state=p.st==='active'?`<p class="state go">Enter now · signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
+  state=p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
  else if(cur&&!ev.gate&&!s.news&&(st==='active'||st==='late')){cls='skip';badge=(cur.d>0?'BUY':'SELL')+' setup';grade=`<span class="grade C">Grade C · skip</span>`;state=`<p class="state warn">The chart shows a setup, but it hasn't been reliable on this market. Skip it.</p>`}
+ else if(cur&&cur.strat==='bo'&&st==='stopped'){state=`<p class="state no">The last breakout trade has ended. Waiting for the next one.</p>`}
  else if(cur&&(st==='ran'||st==='stopped')){state=`<p class="state no">The last signal already ${st==='ran'?'reached its first target':'hit its stop'}. Wait for the next one.</p>`}
  else if(s.news){state=`<p class="state warn">${esc(s.news.n)} at ${fmtT(s.news.t)} — no new trades around big news.</p>`}
  else state=`<p class="state no">${esc(waitMsg(ev))}</p>`;
@@ -341,8 +352,9 @@ function card(m){const s=ST[m.id]||{};
  h+=`<div class="sig"><span class="badge">${badge}</span>${grade}</div>${state}`;
  h+=spark(L,p,s.live);
  if(p){h+=`<div class="lv"><div class="e"><span>Entry (${p.d>0?'buy':'sell'})</span><b>${f(p.e)}</b></div><div class="sl"><span>Stop-loss</span><b>${f(p.sl)}</b></div>`+
-   (p.tp1!=null?`<div class="tp"><span>Take-profit 1 · close half</span><b>${f(p.tp1)}</b></div><div class="tp"><span>Take-profit 2 · rest</span><b>${f(p.tp2)}</b></div>`:`<div class="tp" style="grid-column:1/-1"><span>Take-profit · close all</span><b>${f(p.tp2)}</b></div>`)+`</div>`;
-  if(p.tp1!=null)h+=`<p class="small mute" style="margin:6px 0 0">When take-profit 1 is hit, close half and move the stop to the entry price.</p>`;
+   (p.strat==='bo'?`<div class="tp" style="grid-column:1/-1"><span>No fixed target · trailing stop now</span><b>${f(p.stopNow)}</b></div>`:p.tp1!=null?`<div class="tp"><span>Take-profit 1 · close half</span><b>${f(p.tp1)}</b></div><div class="tp"><span>Take-profit 2 · rest</span><b>${f(p.tp2)}</b></div>`:`<div class="tp" style="grid-column:1/-1"><span>Take-profit · close all</span><b>${f(p.tp2)}</b></div>`)+`</div>`;
+  if(p.strat==='bo')h+=`<p class="small mute" style="margin:6px 0 0">Each day, move the stop to the 20-day ${p.d>0?'low':'high'} (shown above). Close when it's hit — winners can run for weeks.</p>`;
+  else if(p.tp1!=null)h+=`<p class="small mute" style="margin:6px 0 0">When take-profit 1 is hit, close half and move the stop to the entry price.</p>`;
   if(cv){const ci=CI[m.cap]||{},z=capSize(m,p),mn=ci.min||0,low=mn&&z<mn;h+=`<div class="lots">Capital.com: <b>${low?'too small':qty(z)+' '+esc(m.unit||'units')}</b> · Exness: <b>${p.lots>=0.01?p.lots.toFixed(2)+' lots':'too small'}</b> <span class="mute small">risks ≈ $${p.risk$.toFixed(2)}</span></div>`+(low?`<p class="small" style="color:var(--acc);margin:4px 0 0">Capital.com's smallest size here (${qty(mn)}) risks more than ${C.risk}% — skip or raise the balance in Settings.</p>`:'')+`<div class="row"><button type="button" data-copyc="${m.id}">Copy for Capital.com</button><button type="button" data-copy="${m.id}">Copy for Exness</button></div>`}
   else h+=`<div class="lots">Exness: <b>${p.lots>=0.01?p.lots.toFixed(2)+' lots':'too small'}</b> · ${qty(p.units)} ${esc(m.unit||'units')} <span class="mute small">risks ≈ $${p.risk$.toFixed(2)}</span></div>`+(p.lots<0.01?`<p class="small" style="color:var(--acc);margin:4px 0 0">The smallest Exness lot (0.01) risks $${p.minRisk.toFixed(2)} — more than your ${C.risk}% limit.</p>`:'')+`<div class="row"><button type="button" data-copy="${m.id}">Copy for Exness</button></div>`;
   h+=`<ul class="why">${cur.checks.map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`}
@@ -364,11 +376,11 @@ function renderCards(){const ae=document.activeElement;if(ae&&ae.tagName==='INPU
 function renderScore(){const done=TR.filter(t=>t.st!=='open'),w=done.filter(t=>t.r>0),tot=done.reduce((x,t)=>x+t.r,0),risk$=C.acct*C.risk/100;
  $('#kpi').innerHTML=[[done.length,'Closed trades'],[done.length?Math.round(w.length/done.length*100)+'%':'—','Win rate'],[fR(tot),'Total result'],[(tot>=0?'+$':'-$')+Math.abs(tot*risk$).toFixed(0),'At your risk size']].map(([v,l],i)=>`<div><b style="${i>=2&&done.length?'color:'+(tot>=0?'var(--buy)':'var(--sell)'):''}">${v}</b><span>${l}</span></div>`).join('');
  const res=t=>{if(t.st==='open'){const s=ST[t.mid],p=s&&(s.live??(s.ev&&s.ev.last.c));return'Open'+(t.hit1?' · TP1 ✓':'')+(p?` <span style="color:${liveR(t,p)>=0?'var(--buy)':'var(--sell)'}">${fR(liveR(t,p))}</span>`:'')}
-  const n={tp2:'Target ✓',be:'TP1 ✓ then entry',sl:'Stop ✗',exp:'Expired'}[t.st];return`${n} <span style="color:${t.r>=0?'var(--buy)':'var(--sell)'}">${fR(t.r)}</span>`};
+  const n={tp2:'Target ✓',be:'TP1 ✓ then entry',sl:'Stop ✗',trail:'Trailing stop ✓',exp:'Expired'}[t.st];return`${n} <span style="color:${t.r>=0?'var(--buy)':'var(--sell)'}">${fR(t.r)}</span>`};
  $('#trades').innerHTML=TR.slice(0,30).map(t=>`<tr><td>${new Date(t.t).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</td><td>${esc(t.sym)} · ${esc(t.tf)}</td><td style="color:${t.k==='buy'?'var(--buy)':'var(--sell)'};font-weight:600">${esc(t.lab)}</td><td>${fp(t.e+(t.off||0))}</td><td>${res(t)}</td></tr>`).join('');
  $('#tEmpty').hidden=TR.length>0}
 function renderChrome(){$('#tfs').innerHTML=TF.map(([t])=>`<button type="button" data-tf="${t}" class="${t===C.tf?'on':''}">${t==='1d'?'1 day':t}</button>`).join('');
- $('#tfHint').textContent=C.tf==='15m'?'Fast — more signals, more noise':C.tf==='1h'?'More signals, fewer pass the test':C.tf==='4h'?'Recommended':'Slow — very few trades';
+ $('#tfHint').textContent=C.tf==='1d'?'Recommended · breakout strategy':'Pullback strategy';
  const n=E.nextNews(),el=$('#news');if(n){const ms=n.t-Date.now();el.hidden=false;el.className='news'+(ms<864e5?' hot':ms<2592e5?' warm':'');el.innerHTML=`<b>Next big news:</b> ${esc(n.n)} — ${fmtT(n.t)} (${ms>0?'in '+dur(ms):'now'})`}else el.hidden=true;
  $('#credits').textContent=C.key?`Twelve Data requests used today: ${credToday()} of 800.`+(tdMsg?' '+tdMsg:''):'';
  if(!(document.activeElement&&$('#mlist').contains(document.activeElement)))$('#mlist').innerHTML=C.mk.map(m=>`<tr><td>${esc(m.sym)}</td><td>${esc(capOn()&&m.cap?'Capital.com '+m.cap:m.src==='bn'?'Binance '+m.data:m.src==='bf'?'Binance futures '+m.data:'Twelve Data '+m.data)}</td><td>${esc(m.cs)}</td><td><input data-cap="${esc(m.id)}" value="${esc(m.cap||'')}" style="min-width:90px"></td><td><button type="button" data-del="${esc(m.id)}" aria-label="Remove ${esc(m.sym)}">✕</button></td></tr>`).join('')}
@@ -410,14 +422,15 @@ async function autoOnSignal(m,s,p){
   const risk$=acc.eq*Math.min(C.risk,AUTO_LIM.risk)/100,ls=ci.lot>0?ci.lot:1;let z=stepSz(risk$/p.r/ls,ci);
   if(!(z>0)||(ci.min&&z<ci.min)){alog(`Skipped ${m.name}: smallest size on Capital.com risks more than ${Math.min(C.risk,AUTO_LIM.risk)}% ($${risk$.toFixed(2)}).`);return}
   const px=p.d>0?ci.ask:ci.bid;if(px&&(p.d>0?px<=p.sl:px>=p.sl)){alog(`Skipped ${m.name}: price is already past the stop.`);return}
-  let parts=[[z,p.tp2]];
-  if(p.tp1!=null){const z1=stepSz(z/2,ci),z2=stepSz(z-z1,ci);if(z1>0&&z2>0&&(!ci.min||(z1>=ci.min&&z2>=ci.min)))parts=[[z1,p.tp1],[z2,p.tp2]]}
+  let parts=[[z,p.strat==='bo'?null:p.tp2]];
+  if(p.tp1!=null&&p.strat!=='bo'){const z1=stepSz(z/2,ci),z2=stepSz(z-z1,ci);if(z1>0&&z2>0&&(!ci.min||(z1>=ci.min&&z2>=ci.min)))parts=[[z1,p.tp1],[z2,p.tp2]]}
   const deals=[];
-  for(const[sz,tp]of parts){const j=await capReq('POST','/api/v1/positions',{epic:m.cap,direction:p.d>0?'BUY':'SELL',size:sz,guaranteedStop:false,stopLevel:rnd(p.sl,ci),profitLevel:rnd(tp,ci)});
-   const c=await confirmDeal(j.dealReference);deals.push({id:c.id,size:sz,tp:rnd(tp,ci)})}
-  AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:rnd(p.tp2,ci),deals,be:false,open:true,t:Date.now()});saveAuto();
-  alog(`Opened ${p.d>0?'BUY':'SELL'} ${m.name} ${deals.map(x=>x.size).join(' + ')} on Demo. Stop ${fp(p.sl)}, target ${fp(p.tp2)}.`);
-  notify(`Demo trade opened: ${p.d>0?'BUY':'SELL'} ${m.name}`,`Size ${deals.map(x=>x.size).join(' + ')} · stop ${fp(p.sl)} · target ${fp(p.tp2)}`,p.d>0)}
+  for(const[sz,tp]of parts){const body={epic:m.cap,direction:p.d>0?'BUY':'SELL',size:sz,guaranteedStop:false,stopLevel:rnd(p.stopNow,ci)};if(tp!=null)body.profitLevel=rnd(tp,ci);const j=await capReq('POST','/api/v1/positions',body);
+   const c=await confirmDeal(j.dealReference);deals.push({id:c.id,size:sz,tp:tp!=null?rnd(tp,ci):null})}
+  AUTO.count++;AUTO.trades.unshift({id:Date.now().toString(36),mid:m.id,name:m.name||m.sym,epic:m.cap,d:p.d,e:rnd(p.e,ci),sl:rnd(p.sl,ci),tp1:p.tp1!=null?rnd(p.tp1,ci):null,tp2:p.tp2!=null?rnd(p.tp2,ci):null,deals,be:false,open:true,t:Date.now(),strat:p.strat,sigT:p.t,tf:C.tf});saveAuto();
+  const tgt=p.strat==='bo'?'trailing stop, no fixed target':'target '+fp(p.tp2);
+  alog(`Opened ${p.d>0?'BUY':'SELL'} ${m.name} ${deals.map(x=>x.size).join(' + ')} on Demo. Stop ${fp(p.stopNow)}, ${tgt}.`);
+  notify(`Demo trade opened: ${p.d>0?'BUY':'SELL'} ${m.name}`,`Size ${deals.map(x=>x.size).join(' + ')} · stop ${fp(p.stopNow)} · ${tgt}`,p.d>0)}
  catch(e){alog(`Order for ${m.name} failed: ${e.message}`)}
  finally{autoBusy=false}}
 // every 15 s: move stop to entry after TP1, notice closed trades, daily loss limit
@@ -425,6 +438,10 @@ async function autoWatch(){if(!AUTO.trades.some(t=>t.open)&&!AUTO.on)return;if(!
  try{const pos=await capReq('GET','/api/v1/positions'),have=new Map((pos.positions||[]).map(x=>[x.position.dealId,x]));
   for(const t of AUTO.trades.filter(x=>x.open)){const live=t.deals.filter(d=>have.has(d.id));
    if(!live.length){t.open=false;alog(`${t.name} trade closed on Capital.com.`);notify(`Demo trade closed: ${t.name}`,'Check the result in Capital.com',true);continue}
+   if(t.strat==='bo'){const ev=ST[t.mid]&&ST[t.mid].ev,cur=ev&&ev.strategy==='breakout'?ev.current:null,ci=CI[t.epic]||{};
+    if(ev&&ev.strategy==='breakout'&&(!cur||cur.t!==t.sigT)){for(const d of live){try{await capReq('DELETE','/api/v1/positions/'+encodeURIComponent(d.id))}catch(e){}}t.open=false;alog(`${t.name}: daily close beyond the 20-day channel — trade closed.`);notify(`Demo trade closed: ${t.name}`,'The trend ended (20-day channel exit)',true);continue}
+    if(cur){const ns=rnd(cur.stopNow,ci);if(t.d*(ns-t.sl)>0){for(const d of live){try{await capReq('PUT','/api/v1/positions/'+encodeURIComponent(d.id),{guaranteedStop:false,stopLevel:ns})}catch(e){alog('Could not move the stop: '+e.message)}}t.sl=ns;alog(`${t.name}: trailing stop moved to ${fp(ns)}.`)}}
+    continue}
    if(!t.be&&t.tp1!=null){const q=have.get(live[0].id),mk=q.market||{},px=t.d>0?+mk.bid:+mk.offer;
     const tp1Done=t.deals.length>1&&!have.has(t.deals[0].id)||(px&&(t.d>0?px>=t.tp1:px<=t.tp1));
     if(tp1Done){for(const d of live){try{await capReq('PUT','/api/v1/positions/'+encodeURIComponent(d.id),{guaranteedStop:false,stopLevel:t.e,profitLevel:d.tp})}catch(e){alog('Could not move the stop: '+e.message)}}
@@ -437,7 +454,7 @@ async function autoCloseAll(){let n=0;for(const t of AUTO.trades.filter(x=>x.ope
 function autoPanel(){const open=AUTO.trades.filter(t=>t.open),ok=capOn()&&isDemo();
  let h=`<div style="margin-top:12px;border-top:1px solid var(--rule);padding-top:10px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b>Auto-trading · Capital.com Demo</b><span class="small" style="color:${AUTO.on&&ok?'var(--buy)':'var(--mute)'}">${AUTO.on?(ok?'● Running':'● Waiting for Demo connection'):'○ Stopped'}</span></div>`;
  if(!ok&&!AUTO.on)h+=`<p class="small mute" style="margin:6px 0 0">Connect Capital.com with Account = <b>Demo</b> in Settings to use this. Live accounts are blocked.</p>`;
- else{h+=`<p class="small mute" style="margin:6px 0 0">Takes grade A/B signals by itself. Risk ${Math.min(C.risk,AUTO_LIM.risk)}% per trade · ${AUTO_LIM.maxOpen} trade at a time · max ${AUTO_LIM.maxDay} a day · pauses after −${AUTO_LIM.dayLoss}% in a day. Runs only while this app is open.</p>`;
+ else{h+=`<p class="small mute" style="margin:6px 0 0">Takes grade A/B signals by itself (on the 1 day chart: breakouts with a trailing stop). Risk ${Math.min(C.risk,AUTO_LIM.risk)}% per trade · ${AUTO_LIM.maxOpen} trade at a time · max ${AUTO_LIM.maxDay} a day · pauses after −${AUTO_LIM.dayLoss}% in a day. Runs only while this app is open.</p>`;
   h+=`<p class="small" style="margin:6px 0 0">Today: ${AUTO.day===today()?AUTO.count:0} of ${AUTO_LIM.maxDay} trades${AUTO.halt===today()?' · <span style="color:var(--acc)">paused (daily loss limit)</span>':''}${open.length?` · open: ${open.map(t=>`${t.d>0?'BUY':'SELL'} ${esc(t.name)}${t.be?' (stop at entry)':''}`).join(', ')}`:''}</p>`}
  h+=`<div class="row">${AUTO.on?`<button type="button" id="autoStop">Stop auto-trading</button>`:`<button type="button" class="pri" id="autoStart"${ok?'':' disabled style="opacity:.5"'}>Start auto-trading</button>`}${open.length?`<button type="button" id="autoClose">Close open demo trades</button>`:''}</div>`;
  if(AUTO.log.length)h+=`<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer;min-height:32px;display:flex;align-items:center">Activity (${AUTO.log.length})</summary>${AUTO.log.map(x=>`<p class="small" style="margin:4px 0"><span class="mute">${hm(x.t)}</span> ${esc(x.m)}</p>`).join('')}</details>`;
@@ -536,7 +553,7 @@ $('#grid').addEventListener('focusout',()=>setTimeout(()=>{if(pendR)renderCards(
 $('#grid').addEventListener('click',e=>{const c=e.target.closest('[data-cal],[data-calr]');if(!c)return;const id=c.dataset.cal||c.dataset.calr,m=C.mk.find(x=>x.id===id),s=ST[id];if(!m)return;
  if(c.dataset.calr){m.off=0}else{const v=+$('#cal-'+id).value,feed=s&&(s.live??(s.ev&&s.ev.last.c));if(!(v>0)||!feed)return;const o=v-feed-(s.alt?(m.altOff||0):0);if(Math.abs(v-feed)/feed>.05){$('#cal-'+id).value='';$('#cal-'+id).placeholder='Over 5% away — check symbol';return}m.off=+o.toFixed(6)}
  save();CAL.delete(id);document.activeElement&&document.activeElement.blur();pendR=false;renderCards();renderScore()});
-const tpText=(p,f)=>p.tp1!=null?`Take-profit 1 (close half): ${f(p.tp1)}\nTake-profit 2 (rest): ${f(p.tp2)}\nAfter take-profit 1: move stop to ${f(p.e)}`:`Take-profit: ${f(p.tp2)}`;
+const tpText=(p,f)=>p.strat==='bo'?`No take-profit. Each day move the stop to the 20-day ${p.d>0?'low':'high'} (now ${f(p.stopNow)}).`:p.tp1!=null?`Take-profit 1 (close half): ${f(p.tp1)}\nTake-profit 2 (rest): ${f(p.tp2)}\nAfter take-profit 1: move stop to ${f(p.e)}`:`Take-profit: ${f(p.tp2)}`;
 async function copyTxt(b,txt,label){try{await navigator.clipboard.writeText(txt);b.textContent='Copied ✓'}catch(err){b.textContent='Copy blocked'}setTimeout(()=>b.textContent=label,2000)}
 $('#grid').addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const m=C.mk.find(x=>x.id===b.dataset.copy),s=ST[m.id],p=plan(m,s);if(!p)return;
  const o=effOff(m),f=x=>fp(x+o);copyTxt(b,`${p.d>0?'BUY':'SELL'} ${m.sym}  ${Math.max(p.lots,0.01).toFixed(2)} lots\nEntry: ${f(p.e)}\nStop-loss: ${f(p.sl)}\n${tpText(p,f)}`,'Copy for Exness')});

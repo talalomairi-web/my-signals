@@ -225,7 +225,7 @@
     const moved = s.d * (live - s.e) / s.r;
     if (s.d * (live - s.sl) <= 0) return 'stopped';
     if (moved >= (s.f ? s.t1 : s.t2) ) return 'ran';
-    if (moved > 0.35) return 'late';
+    if (moved > (s.strat === 'bo' ? 0.5 : 0.35)) return 'late';
     return 'active';
   }
   function fmtR(x) { return (x >= 0 ? '+' : '') + x.toFixed(2) + 'R'; }
@@ -255,12 +255,14 @@
   }
   function evaluateBreakout(R, opt) {
     opt = opt || {}; const X = prep(R), n = X.c.length, at20 = atr(X.h, X.l, X.c, 20), spread = opt.spread || 0;
-    const res = { strategy: 'breakout', n, trades: [], gate: false, grade: 'C', why: '', current: null, tscore: 0, profile: 'BO' };
-    if (n < 200) { res.why = 'Not enough price history to test this market yet.'; res.stats = stats([]); res.oosStats = stats([]); res.isStats = stats([]); return res; }
+    const res = { strategy: 'breakout', n, trades: [], gate: false, grade: 'C', why: '', current: null, open: null, tscore: 0, profile: 'BO' };
+    const empty = () => { res.stats = stats([]); res.oosStats = stats([]); res.isStats = stats([]); };
+    if (n < 200) { res.why = 'Not enough price history to test this market yet.'; empty(); return res; }
     const split = Math.floor(n * 0.6); let busyTo = -1;
-    for (let i = BO.entry + 1; i < n - 1; i++) {
+    for (let i = BO.entry + 1; i < n; i++) {
       if (i <= busyTo) continue; const s = breakoutAt(X, i, at20); if (!s) continue;
-      const z = simBreakout(X, s, spread * s.e / s.r); if (!z) break;
+      const z = i < n - 1 ? simBreakout(X, s, spread * s.e / s.r) : null;
+      if (!z) { res.open = s; break; } // this trade is still running today
       res.trades.push({ i, t: s.t, d: s.d, oos: i >= split, out: { BO: z } }); busyTo = z.j;
     }
     const rs = res.trades.map(t => t.out.BO.r);
@@ -269,9 +271,21 @@
     if (rs.length > 2) { const m = S.exp, sd = Math.sqrt(rs.reduce((a, b) => a + (b - m) ** 2, 0) / (rs.length - 1)); res.tscore = sd ? m / (sd / Math.sqrt(rs.length)) : 0; }
     res.gate = S.n >= 15 && res.tscore >= 1.5 && S.pf >= 1.3 && O.n >= 5 && O.exp > 0;
     res.grade = !res.gate ? 'C' : (res.tscore >= 2.2 && S.exp >= 0.2 && O.exp >= 0.1) ? 'A' : 'B';
+    if (!res.gate) res.why = S.n < 15 ? `Only ${S.n} past breakouts on this market — too few to trust.` : S.exp <= 0 ? `Breakouts lost money here (${S.n} past trades, ${fmtR(S.exp)} per trade).` : O.exp <= 0 ? `Worked in the older data but not recently (last ${O.n} trades ${fmtR(O.exp)} each).` : `Positive (${S.n} trades, ${fmtR(S.exp)} each) but could still be luck.`;
+    let hi = -Infinity, lo = Infinity; for (let k = n - BO.entry; k < n; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+    res.last = { t: X.t[n - 1], c: X.c[n - 1], prev: X.c[n - 2], atr: at20[n - 1], hi55: hi, lo55: lo, trend: 0, htf: null, adx: null, closes: X.c.slice(-60) };
+    if (res.open) {
+      const s = res.open; s.age = n - 1 - s.i; s.done = null;
+      // trailing exit level for tomorrow = 20-candle low (long) / high (short) including today
+      s.trail = exitLevel(X, n, s.d); s.stopNow = s.d > 0 ? Math.max(s.sl, s.trail) : Math.min(s.sl, s.trail);
+      Object.assign(s, { tp1: null, tp2: null, f: 0, t1: 0, t2: Infinity, profile: 'BO', pname: 'No fixed target — move the stop to the 20-day ' + (s.d > 0 ? 'low' : 'high') + ' each day and let the trend run', strat: 'bo' });
+      res.current = s;
+    }
     return res;
   }
-
+  // which strategy each timeframe uses
+  const strategyFor = tf => tf === '1d' ? 'breakout' : 'pullback';
+  function evaluateFor(tf, R, H, opt) { return strategyFor(tf) === 'breakout' ? evaluateBreakout(R, opt) : evaluate(R, H, opt); }
   /* ---------- shared settings: markets, timeframes, news calendar ---------- */
   const TFMS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
   const HI = { '15m': '1h', '1h': '4h', '4h': '1d', '1d': null };
@@ -294,6 +308,6 @@
   const nextNews = now => EVENTS.find(e => e.t > (now || Date.now()) - 30 * 6e4);
   function newsBlock(tf, now) { now = now || Date.now(); const w = NEWSWIN[tf] || [120, 30]; return EVENTS.find(e => e.t - now < w[0] * 6e4 && now - e.t < w[1] * 6e4) || null; }
 
-  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, evaluateBreakout, BO };
+  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, evaluateBreakout, BO, evaluateFor, strategyFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine; else root.Engine = Engine;
 })(typeof self !== 'undefined' ? self : this);

@@ -35,6 +35,7 @@ jobs:
           CAP_PW: ${{ secrets.CAP_PW }}
           CAP_ENV: demo
           TIMEFRAME: ${{ inputs.timeframe || '4h' }}
+          TIMEFRAMES: '4h,1d'
           FULL: ${{ inputs.timeframe }}
           STRATEGY: ${{ inputs.strategy }}
           ACCOUNT: '333'

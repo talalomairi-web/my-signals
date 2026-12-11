@@ -5,7 +5,8 @@
 const fs = require('fs');
 const E = require('./engine.js');
 const env = process.env;
-const TF = E.TFMS[env.TIMEFRAME] ? env.TIMEFRAME : '1h', HTF = E.HI[TF];
+const TF = E.TFMS[env.TIMEFRAME] ? env.TIMEFRAME : '4h';
+const TFS = env.FULL ? [TF] : String(env.TIMEFRAMES || '4h,1d').split(',').map(x => x.trim()).filter(x => E.TFMS[x]);
 const ACCOUNT = +env.ACCOUNT || 1000, RISK = +env.RISK || 1;
 const TOPIC = (env.NTFY_TOPIC || '').trim(), APP = env.APP_URL || '';
 const CAPENV = env.CAP_ENV === 'live' ? 'live' : 'demo';
@@ -14,7 +15,7 @@ const useCap = !!(env.CAP_KEY && env.CAP_ID && env.CAP_PW);
 const STATE = 'bot-state.json';
 const FULLTEST = !!env.FULL; // manual test run: evaluate every market, send nothing
 let S = {}; try { S = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { }
-S.sent = S.sent || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
+S.sent = S.sent || {}; S.bo = S.bo || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fp = x => Math.abs(x) >= 1000 ? x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.abs(x) >= 10 ? x.toFixed(2) : Math.abs(x) >= 1 ? x.toFixed(4) : x.toPrecision(4);
 const fR = x => (x >= 0 ? '+' : '') + x.toFixed(2) + 'R';
@@ -82,40 +83,49 @@ async function series(m, tf, n) {
 /* ---------- main ---------- */
 (async () => {
   S.started = S.started || Date.now();
-  const markets = E.DEF, ms = E.TFMS[TF], ok = [], bad = [];
+  const markets = E.DEF, ok = [], bad = [];
   if (useCap) { try { await capLogin(); } catch (e) { bad.push('Capital.com login: ' + e.message); } }
-  for (const m of markets) {
+  for (const tf of TFS) for (const m of markets) {
+    const ms = E.TFMS[tf], HTF = E.HI[tf], sk = m.id + ':' + tf, bo = E.strategyFor(tf) === 'breakout';
     try {
       // cheap check first: has a new candle closed since the last run?
-      const probe = (await series(m, TF, 3)).R, lastT = probe.length ? probe[probe.length - 1].t : 0;
-      if (S.seen[m.id] === lastT && S.started && !env.FULL) { ok.push(m.name); S.fail[m.id] = 0; continue; }
-      const { R, via } = await series(m, TF, 3000);
-      if (R.length < 260) throw Error('only ' + R.length + ' candles');
+      const probe = (await series(m, tf, 3)).R, lastT = probe.length ? probe[probe.length - 1].t : 0;
+      if (S.seen[sk] === lastT && !env.FULL) { if (!ok.includes(m.name)) ok.push(m.name); S.fail[m.id] = 0; continue; }
+      const { R, via } = await series(m, tf, 3000);
+      if (R.length < 200) throw Error('only ' + R.length + ' candles');
+      if (FULLTEST && env.STRATEGY === 'breakout') { const b = E.evaluateBreakout(R, { spread: m.spr || 5e-4 }), B = b.stats, O = b.oosStats; console.log(`  ${m.name} BREAKOUT ${tf}: ${B.n} trades, win ${Math.round(B.win * 100)}%, ${fR(B.exp)} each, pf ${B.pf.toFixed(2)}, t ${b.tscore.toFixed(2)}, recent ${O.n} ${fR(O.exp)}, maxDD ${B.dd.toFixed(1)}R -> grade ${b.grade}`); continue; }
       let H = null; if (HTF) { try { H = (await series(m, HTF, 1000)).R; } catch (e) { } }
-      const ev = E.evaluate(R, H, { ms, hms: HTF ? E.TFMS[HTF] : 0, spread: m.spr || 5e-4 });
-      S.seen[m.id] = R[R.length - 1].t; S.fail[m.id] = 0; ok.push(m.name);
-      const c = ev.current, news = E.newsBlock(TF);
-      console.log(`${m.name}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} grade ${ev.grade}; setup ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'none'}`);
-      if (FULLTEST && env.STRATEGY === 'breakout') { const b = E.evaluateBreakout(R, { spread: m.spr || 5e-4 }), B = b.stats, O = b.oosStats; console.log(`  ${m.name} BREAKOUT ${TF}: ${B.n} trades, win ${Math.round(B.win * 100)}%, ${fR(B.exp)} each, pf ${B.pf.toFixed(2)}, t ${b.tscore.toFixed(2)}, recent ${O.n} ${fR(O.exp)}, maxDD ${B.dd.toFixed(1)}R -> grade ${b.grade}`); continue; }
-      if (FULLTEST) { console.log(`  ${m.name} detail: win ${Math.round(ev.stats.win * 100)}% pf ${ev.stats.pf.toFixed(2)} t ${ev.tscore.toFixed(2)} recent ${ev.oosStats.n} ${fR(ev.oosStats.exp)} exit ${ev.profile}`); continue; }
-      if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, R[R.length - 1].c) !== 'active') continue;
-      const key = m.id + ':' + TF + ':' + c.t; if (S.sent[key]) continue;
+      const ev = E.evaluateFor(tf, R, H, { ms, hms: HTF ? E.TFMS[HTF] : 0, spread: m.spr || 5e-4 });
+      S.seen[sk] = R[R.length - 1].t; S.fail[m.id] = 0; if (!ok.includes(m.name)) ok.push(m.name);
+      const c = ev.current, news = E.newsBlock(tf), last = R[R.length - 1].c;
+      console.log(`${m.name} ${tf} ${bo ? 'breakout' : 'pullback'}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.grade}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
+      if (FULLTEST) continue;
+      // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
+      const held = S.bo[sk];
+      if (bo && held) {
+        if (!c || c.t !== held.t) { await ntfy(`EXIT ${m.name} (1 day)`, `The trend has ended - close the ${held.d > 0 ? 'BUY' : 'SELL'} trade from ${fp(held.e)} if it is still open. Price now ${fp(last)}.`, { priority: 4, tags: ['checkered_flag'] }); delete S.bo[sk]; }
+        else if (held.d * (c.stopNow - held.stop) > 0) { held.stop = c.stopNow; await ntfy(`${m.name}: move stop to ${fp(c.stopNow)}`, `Breakout trade from ${fp(held.e)} is still running. New trailing stop ${fp(c.stopNow)} (20-day ${held.d > 0 ? 'low' : 'high'}). Price now ${fp(last)}.`, { priority: 3, tags: ['arrow_up_small'] }); }
+      }
+      if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, last) !== 'active') continue;
+      const key = m.id + ':' + tf + ':' + c.t; if (S.sent[key]) continue;
       const units = ACCOUNT * RISK / 100 / c.r, lots = Math.floor(units / m.cs * 100) / 100, st = ev.stats;
-      const title = `${c.d > 0 ? 'BUY' : 'SELL'} ${m.name} (${TF}) - Grade ${ev.grade}`;
-      const msg = `Entry ${fp(c.e)} · Stop ${fp(c.sl)}\n` + (c.tp1 != null ? `TP1 ${fp(c.tp1)} (close half, then stop to entry) · TP2 ${fp(c.tp2)}` : `Target ${fp(c.tp2)} (close all)`) +
+      const title = `${c.d > 0 ? 'BUY' : 'SELL'} ${m.name} (${tf}) - Grade ${ev.grade}`;
+      const exits = bo ? `No fixed target: each day move the stop to the 20-day ${c.d > 0 ? 'low' : 'high'}. You'll get an alert when to move it and when to exit.` :
+        (c.tp1 != null ? `TP1 ${fp(c.tp1)} (close half, then stop to entry) · TP2 ${fp(c.tp2)}` : `Target ${fp(c.tp2)} (close all)`);
+      const msg = `Entry ${fp(c.e)} · Stop ${fp(bo ? c.stopNow : c.sl)}\n${exits}` +
         `\nSize: ${lots >= 0.01 ? lots.toFixed(2) + ' lots Exness' : 'below 0.01 lot on Exness'} · ${units >= 1 ? units.toFixed(2) : units.toFixed(4)} ${m.unit} · risks $${(ACCOUNT * RISK / 100).toFixed(2)}` +
         `\nTested: ${st.n} trades, ${Math.round(st.win * 100)}% won, ${fR(st.exp)} each · prices: ${via}`;
       await ntfy(title, msg, { priority: 5, tags: [c.d > 0 ? 'green_circle' : 'red_circle'] });
-      S.sent[key] = Date.now();
+      S.sent[key] = Date.now(); if (bo) S.bo[sk] = { t: c.t, d: c.d, e: c.e, stop: c.stopNow };
     } catch (e) {
-      console.log(m.name + ' failed: ' + e.message);
-      S.fail[m.id] = (S.fail[m.id] || 0) + 1; bad.push(m.name + ': ' + e.message);
+      console.log(m.name + ' ' + tf + ' failed: ' + e.message);
+      S.fail[m.id] = (S.fail[m.id] || 0) + 1; if (!bad.some(x => x.startsWith(m.name + ':'))) bad.push(m.name + ': ' + e.message);
       if (S.fail[m.id] === 12 && (!S.warned[m.id] || Date.now() - S.warned[m.id] > 864e5)) { S.warned[m.id] = Date.now(); await ntfy(`My Signals: ${m.name} is not loading`, e.message + ' (for about an hour). Other markets keep working.', { priority: 3 }); }
     }
   }
-  if (TOPIC && S.startedTopic !== TOPIC && !env.FULL) {
-    S.startedTopic = TOPIC;
-    await ntfy('My Signals alert server is running', `Checking ${markets.length} markets on the ${TF} chart every 5 minutes. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });
+  if (TOPIC && S.startedTopic !== TOPIC + ':v3' && !env.FULL) {
+    S.startedTopic = TOPIC + ':v3';
+    await ntfy('My Signals alert server is running', `Checking ${markets.length} markets every 5 minutes: 4h pullback and 1 day breakout strategies. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });
   }
   const cut = Date.now() - 14 * 864e5; for (const k in S.sent) if (S.sent[k] < cut) delete S.sent[k];
   fs.writeFileSync(STATE, JSON.stringify(S));
