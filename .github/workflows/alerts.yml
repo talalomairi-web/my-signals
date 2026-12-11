@@ -1,0 +1,36 @@
+name: My Signals alerts
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: alerts
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: bot-state.json
+          key: bot-state-${{ github.run_id }}
+          restore-keys: bot-state-
+      - run: node bot.cjs
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          CAP_KEY: ${{ secrets.CAP_KEY }}
+          CAP_ID: ${{ secrets.CAP_ID }}
+          CAP_PW: ${{ secrets.CAP_PW }}
+          CAP_ENV: demo
+          TIMEFRAME: 1h
+          ACCOUNT: '333'
+          RISK: '1'
+          APP_URL: https://talalomairi-web.github.io/my-signals/
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: bot-state.json
+          key: bot-state-${{ github.run_id }}
