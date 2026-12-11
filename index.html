@@ -460,21 +460,28 @@ async function autoWatchRun(){if(!AUTO.trades.some(t=>t.open)&&!AUTO.on)return;i
    const acc=await capAccount();newDay(acc);if(AUTO.dayStart&&AUTO.halt!==today()&&acc.eq<=AUTO.dayStart*(1-lim().dayLoss/100)){AUTO.halt=today();saveAuto();alog(`Down ${lim().dayLoss}% today — no new trades until tomorrow.`);notify('Auto-trading paused for today',`Daily loss limit of ${lim().dayLoss}% reached`,false)}}}
  catch(e){}}
 setInterval(autoWatch,15e3);
-async function autoCloseAll(){let n=0;for(const t of AUTO.trades.filter(x=>x.open)){for(const d of t.deals){try{await capReq('DELETE','/api/v1/positions/'+encodeURIComponent(d.id));n++}catch(e){}}}alog(`Closed ${n} demo position${n===1?'':'s'}.`);autoWatch()}
+let closeArm=0,closing=false;
+async function autoCloseAll(){closing=true;renderNow();let n=0,err='';
+ try{const pos=await capReq('GET','/api/v1/positions'),list=pos.positions||[],mine=new Set(AUTO.trades.filter(t=>t.open).flatMap(t=>t.deals.map(d=>d.id))),eps=new Set(AUTO.trades.filter(t=>t.open).map(t=>t.epic));
+  for(const x of list){const id=x.position&&x.position.dealId;if(!id||!(mine.has(id)||eps.has(x.market&&x.market.epic)))continue;
+   try{await capReq('DELETE','/api/v1/positions/'+encodeURIComponent(id));n++}catch(e){err=e.message}}
+  for(const t of AUTO.trades)if(t.open){t.open=false;AUTO.done=AUTO.done||{}}saveAuto()}
+ catch(e){err=e.message}
+ closing=false;closeArm=0;alog(`Closed ${n} demo position${n===1?'':'s'}.`+(err?` Problem: ${err}`:''));if(n)notify('Demo trades closed',`${n} position${n===1?'':'s'} closed`,true)}
 function autoPanel(){const open=AUTO.trades.filter(t=>t.open),ok=capOn()&&isDemo();
  let h=`<div style="margin-top:12px;border-top:1px solid var(--rule);padding-top:10px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b>Auto-trading · Capital.com Demo</b><span class="small" style="color:${AUTO.on&&ok?'var(--buy)':'var(--mute)'}">${AUTO.on?(ok?'● Running':'● Waiting for Demo connection'):'○ Stopped'}</span></div>`;
  if(!ok&&!AUTO.on)h+=`<p class="small mute" style="margin:6px 0 0">Connect Capital.com with Account = <b>Demo</b> in Settings to use this. Live accounts are blocked.</p>`;
  else{h+=`<p class="small mute" style="margin:6px 0 0">Takes grade A/B signals by itself (on the 1 day chart: breakouts with a trailing stop). Risk ${Math.min(C.risk,lim().risk)}% per trade · up to ${lim().maxOpen} open at a time · max ${lim().maxDay} a day · pauses after −${lim().dayLoss}% in a day. Runs only while this app is open.</p>`;
   h+=`<label style="display:flex;align-items:center;gap:10px;margin:8px 0 0;color:var(--ink);font-size:14px"><input type="checkbox" id="autoPractice" ${C.practice?'checked':''} style="width:22px;height:22px;min-height:0;accent-color:var(--acc)"> Practice mode — also trade setups that failed the history test, join trends already running, up to ${LIM_PRACTICE.maxOpen} trades at once</label>`;
   h+=`<p class="small" style="margin:6px 0 0">Today: ${AUTO.day===today()?AUTO.count:0} of ${lim().maxDay} trades${AUTO.halt===today()?' · <span style="color:var(--acc)">paused (daily loss limit)</span>':''}${open.length?` · open: ${open.map(t=>`${t.d>0?'BUY':'SELL'} ${esc(t.name)}${t.be?' (stop at entry)':''}`).join(', ')}`:''}</p>`}
- h+=`<div class="row">${AUTO.on?`<button type="button" id="autoStop">Stop auto-trading</button>`:`<button type="button" class="pri" id="autoStart"${ok?'':' disabled style="opacity:.5"'}>Start auto-trading</button>`}${open.length?`<button type="button" id="autoClose">Close open demo trades</button>`:''}</div>`;
+ h+=`<div class="row">${AUTO.on?`<button type="button" id="autoStop">Stop auto-trading</button>`:`<button type="button" class="pri" id="autoStart"${ok?'':' disabled style="opacity:.5"'}>Start auto-trading</button>`}${open.length?`<button type="button" id="autoClose"${closing?' disabled':''} style="${Date.now()-closeArm<5000?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${closing?'Closing…':Date.now()-closeArm<5000?'Tap again to close all':'Close open demo trades'}</button>`:''}</div>`;
  if(AUTO.log.length)h+=`<details style="margin-top:8px"><summary class="small mute" style="cursor:pointer;min-height:32px;display:flex;align-items:center">Activity (${AUTO.log.length})</summary>${AUTO.log.map(x=>`<p class="small" style="margin:4px 0"><span class="mute">${hm(x.t)}</span> ${esc(x.m)}</p>`).join('')}</details>`;
  return h+'</div>'}
 $('#now').addEventListener('change',e=>{if(e.target.id!=='autoPractice')return;C.practice=e.target.checked;save();alog(C.practice?'Practice mode on: all setups count, and running trends can be joined.':'Practice mode off: only grade A/B signals.');renderCards();for(const m of C.mk){const s=ST[m.id];if(s)checkFire(m,s)}});
 $('#now').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;
  if(b.id==='autoStart'){if(!isDemo()||!capOn())return;AUTO.on=true;saveAuto();alog('Auto-trading started.');for(const m of C.mk){const s=ST[m.id];if(s){const p=plan(m,s);if(p&&(p.st==='active'||p.st==='join'))await autoOnSignal(m,s,p)}}}
  else if(b.id==='autoStop'){AUTO.on=false;saveAuto();alog('Auto-trading stopped. Open trades keep their stop-loss and take-profit.')}
- else if(b.id==='autoClose'){if(!b.dataset.arm){b.dataset.arm=1;b.textContent='Tap again to close';setTimeout(()=>{if(b.isConnected){delete b.dataset.arm;b.textContent='Close open demo trades'}},3000);return}await autoCloseAll()}
+ else if(b.id==='autoClose'){if(closing)return;if(Date.now()-closeArm>5000){closeArm=Date.now();renderNow();setTimeout(renderNow,5100);return}await autoCloseAll()}
  renderNow()});
 
 /* ---------- live prices ---------- */
