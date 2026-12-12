@@ -406,6 +406,7 @@ const render=()=>{renderChrome();renderCards();renderScore()};
 
 /* ---------- auto-trading: Capital.com DEMO account only ---------- */
 const AUTO=Object.assign({on:false,day:'',dayStart:0,count:0,halt:'',trades:[],log:[]},LS.get('ms-auto',{}));
+AUTO.on=false; // always starts OFF when the app opens; the user taps Start each time
 const saveAuto=()=>{AUTO.trades=AUTO.trades.slice(0,50);AUTO.log=AUTO.log.slice(0,12);LS.set('ms-auto',AUTO)};
 const LIM_NORMAL={risk:1,maxOpen:1,maxDay:3,dayLoss:3},LIM_PRACTICE={risk:5,maxOpen:5,maxDay:10,dayLoss:10}; // % of balance, open trades, trades per day, % daily loss
 const lim=()=>practice()?Object.assign({},LIM_PRACTICE,{risk:C.prisk||5}):LIM_NORMAL;
