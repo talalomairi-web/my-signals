@@ -98,20 +98,20 @@ async function series(m, tf, n) {
       let H = null; if (HTF) { try { H = (await series(m, HTF, 1000)).R; } catch (e) { } }
       const ev = E.evaluateFor(tf, R, H, { ms, hms: HTF ? E.TFMS[HTF] : 0, spread: m.spr || 5e-4 });
       S.seen[sk] = R[R.length - 1].t; S.fail[m.id] = 0; if (!ok.includes(m.name)) ok.push(m.name);
-      const c = ev.current, news = E.newsBlock(tf), last = R[R.length - 1].c;
-      console.log(`${m.name} ${tf} ${bo ? 'breakout' : 'pullback'}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.grade}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
+      const c = ev.current, news = E.newsBlock(tf, Date.now(), m.id) || E.riskBlock(tf, Date.now(), m.id), last = R[R.length - 1].c;
+      console.log(`${m.name} ${tf} ${bo ? (ev.sid || 'daily') : 'pullback'}${news ? ' [' + news.n + ']' : ''}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.grade}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
       if (FULLTEST) continue;
       // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
       const held = S.bo[sk];
       if (bo && held) {
-        if (!c || c.t !== held.t) { await ntfy(`EXIT ${m.name} (1 day)`, `The trend has ended - close the ${held.d > 0 ? 'BUY' : 'SELL'} trade from ${fp(held.e)} if it is still open. Price now ${fp(last)}.`, { priority: 4, tags: ['checkered_flag'] }); delete S.bo[sk]; }
-        else if (held.d * (c.stopNow - held.stop) > 0) { held.stop = c.stopNow; await ntfy(`${m.name}: move stop to ${fp(c.stopNow)}`, `Breakout trade from ${fp(held.e)} is still running. New trailing stop ${fp(c.stopNow)} (20-day ${held.d > 0 ? 'low' : 'high'}). Price now ${fp(last)}.`, { priority: 3, tags: ['arrow_up_small'] }); }
+        if (!c || c.t !== held.t) { await ntfy(`EXIT ${m.name} (1 day)`, `The exit rule fired - close the ${held.d > 0 ? 'BUY' : 'SELL'} trade from ${fp(held.e)} if it is still open. Price now ${fp(last)}.`, { priority: 4, tags: ['checkered_flag'] }); delete S.bo[sk]; }
+        else if (held.d * (c.stopNow - held.stop) > 0) { held.stop = c.stopNow; await ntfy(`${m.name}: move stop to ${fp(c.stopNow)}`, `Breakout trade from ${fp(held.e)} is still running. New stop ${fp(c.stopNow)}. ${c.exitText || ''} Price now ${fp(last)}.`, { priority: 3, tags: ['arrow_up_small'] }); }
       }
       if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, last) !== 'active') continue;
       const key = m.id + ':' + tf + ':' + c.t; if (S.sent[key]) continue;
       const units = ACCOUNT * RISK / 100 / c.r, lots = Math.floor(units / m.cs * 100) / 100, st = ev.stats;
       const title = `${c.d > 0 ? 'BUY' : 'SELL'} ${m.name} (${tf}) - Grade ${ev.grade}`;
-      const exits = bo ? `No fixed target: each day move the stop to the 20-day ${c.d > 0 ? 'low' : 'high'}. You'll get an alert when to move it and when to exit.` :
+      const exits = bo ? `Strategy: ${c.pname}. No fixed target. ${c.exitText} You'll get an alert when to move the stop and when to exit.` :
         (c.tp1 != null ? `TP1 ${fp(c.tp1)} (close half, then stop to entry) · TP2 ${fp(c.tp2)}` : `Target ${fp(c.tp2)} (close all)`);
       const msg = `Entry ${fp(c.e)} · Stop ${fp(bo ? c.stopNow : c.sl)}\n${exits}` +
         `\nSize: ${lots >= 0.01 ? lots.toFixed(2) + ' lots Exness' : 'below 0.01 lot on Exness'} · ${units >= 1 ? units.toFixed(2) : units.toFixed(4)} ${m.unit} · risks $${(ACCOUNT * RISK / 100).toFixed(2)}` +
@@ -124,9 +124,9 @@ async function series(m, tf, n) {
       if (S.fail[m.id] === 12 && (!S.warned[m.id] || Date.now() - S.warned[m.id] > 864e5)) { S.warned[m.id] = Date.now(); await ntfy(`My Signals: ${m.name} is not loading`, e.message + ' (for about an hour). Other markets keep working.', { priority: 3 }); }
     }
   }
-  if (TOPIC && S.startedTopic !== TOPIC + ':v3' && !env.FULL) {
-    S.startedTopic = TOPIC + ':v3';
-    await ntfy('My Signals alert server is running', `Checking ${markets.length} markets every 5 minutes: 4h pullback and 1 day breakout strategies. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });
+  if (TOPIC && S.startedTopic !== TOPIC + ':v4' && !env.FULL) {
+    S.startedTopic = TOPIC + ':v4';
+    await ntfy('My Signals alert server is running', `Checking ${markets.length} markets every 5 minutes: 4h pullback, and on the 1 day chart the best of 4 classic strategies per market. News and holiday filters are on. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });
   }
   const cut = Date.now() - 14 * 864e5; for (const k in S.sent) if (S.sent[k] < cut) delete S.sent[k];
   fs.writeFileSync(STATE, JSON.stringify(S));
