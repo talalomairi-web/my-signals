@@ -34,6 +34,12 @@ jobs:
           CAP_ID: ${{ secrets.CAP_ID }}
           CAP_PW: ${{ secrets.CAP_PW }}
           CAP_ENV: demo
+          EXN_API_KEY: ${{ secrets.EXN_API_KEY }}
+          EXN_PRIVATE_KEY: ${{ secrets.EXN_PRIVATE_KEY }}
+          EXN_ACCOUNT_ID: ${{ secrets.EXN_ACCOUNT_ID }}
+          EXN_GATEWAY: ${{ secrets.EXN_GATEWAY }}
+          EXN_ACCOUNT_KIND: demo
+          EXN_TRADE: ${{ vars.EXN_TRADE || 'on' }}
           TIMEFRAME: ${{ inputs.timeframe || '4h' }}
           TIMEFRAMES: '4h,1d'
           FULL: ${{ inputs.timeframe }}

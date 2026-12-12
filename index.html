@@ -141,6 +141,8 @@ ol.steps{padding-left:20px;font-size:14px;margin:6px 0}ol.steps li{margin:4px 0}
   <div class="row" style="margin:0 0 6px"><button id="capGo" class="pri" type="button">Connect Capital.com</button><button id="capOut" type="button">Disconnect</button></div>
   <p class="small" id="capSt" style="margin:0 0 10px"></p>
 
+  <h3>Exness — traded by your GitHub server</h3>
+  <p class="small mute" style="margin:0 0 10px">Your Exness <b>demo</b> account is traded by the alert server on GitHub, every 5 minutes, even when this app is closed. It uses the same tested signals: 1% risk per trade, up to 3 open, 3 new a day, pause after −3% in a day. Orders, stop moves and exits arrive in <b>ntfy</b>. Its keys live only in GitHub secrets — never in this app. To pause it, set the GitHub variable <code>EXN_TRADE</code> to <code>off</code>; to close its trades, set it to <code>close</code>.</p>
   <h3>Twelve Data (optional)</h3>
   <label>API key — only needed for forex or stocks that Binance doesn't have<input id="tdkey" placeholder="Paste your key" autocomplete="off"></label>
   <p class="small mute" id="credits"></p>

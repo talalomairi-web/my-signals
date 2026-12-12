@@ -4,6 +4,7 @@
 'use strict';
 const fs = require('fs');
 const E = require('./engine.js');
+const { Exness } = require('./exness.cjs');
 const env = process.env;
 const TF = E.TFMS[env.TIMEFRAME] ? env.TIMEFRAME : '4h';
 const TFS = env.FULL ? [TF] : String(env.TIMEFRAMES || '4h,1d').split(',').map(x => x.trim()).filter(x => E.TFMS[x]);
@@ -15,7 +16,8 @@ const useCap = !!(env.CAP_KEY && env.CAP_ID && env.CAP_PW);
 const STATE = 'bot-state.json';
 const FULLTEST = !!env.FULL; // manual test run: evaluate every market, send nothing
 let S = {}; try { S = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { }
-S.sent = S.sent || {}; S.bo = S.bo || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
+S.sent = S.sent || {}; S.bo = S.bo || {};
+S.exn = S.exn || {}; S.exn.trades = S.exn.trades || []; S.exn.done = S.exn.done || {}; S.exn.cond = S.exn.cond || {}; S.exn.warned = S.exn.warned || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fp = x => Math.abs(x) >= 1000 ? x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.abs(x) >= 10 ? x.toFixed(2) : Math.abs(x) >= 1 ? x.toFixed(4) : x.toPrecision(4);
 const fR = x => (x >= 0 ? '+' : '') + x.toFixed(2) + 'R';
@@ -80,10 +82,89 @@ async function series(m, tf, n) {
   catch (e) { if (m.alt) return { R: await binance(m.alt, tf, n), via: 'Binance ' + m.alt + ' (backup)' }; throw e; }
 }
 
+/* ---------- Exness demo auto-trading (runs on this server, also when your phone is off) ---------- */
+const EXN_ON = !!(env.EXN_API_KEY && env.EXN_PRIVATE_KEY && env.EXN_ACCOUNT_ID && env.EXN_GATEWAY);
+const EXN_MODE = String(env.EXN_TRADE || 'on').trim().toLowerCase(); // on | off (no new trades) | close (close all, no new trades)
+const EXN_LIM = { risk: 1, maxOpen: 3, maxDay: 3, dayLoss: 3 };
+const EXN_BASE = { gold: ['XAUUSD'], silver: ['XAGUSD'], oil: ['USOIL', 'XTIUSD', 'WTI'], btc: ['BTCUSD'], eth: ['ETHUSD'], eur: ['EURUSD'], nvda: ['NVDA'] };
+let X = null, XEQ = 0;
+const today = () => new Date().toISOString().slice(0, 10);
+async function exWarn(key, title, msg) { if (S.exn.warned[key] && Date.now() - S.exn.warned[key] < 864e5) return; S.exn.warned[key] = Date.now(); await ntfy(title, msg, { priority: 3, tags: ['warning'] }); }
+function exName(id) {
+  const L = S.exn.inst || [];
+  for (const b of EXN_BASE[id] || []) { const n = L.find(x => x === b) || L.find(x => x.startsWith(b) && x.length <= b.length + 2); if (n) return n; }
+  return null;
+}
+async function exInit() {
+  if (!EXN_ON || FULLTEST) return;
+  if (String(env.EXN_ACCOUNT_KIND || '').toLowerCase() !== 'demo') { console.log('Exness: EXN_ACCOUNT_KIND is not demo - auto-trading stays off.'); return; }
+  try {
+    X = new Exness({ apiKey: env.EXN_API_KEY, privateKey: env.EXN_PRIVATE_KEY, accountId: env.EXN_ACCOUNT_ID, gateway: env.EXN_GATEWAY, state: S.exn });
+    if (!S.exn.inst) { S.exn.inst = (await X.instruments()).instruments || []; console.log('Exness instruments:', S.exn.inst.length); }
+    const snap = await X.snapshot(), pos = (snap.positions || []).filter(p => p.state !== 'closed'), st = snap.account_state || {};
+    XEQ = +st.equity || +st.balance || 0;
+    if (S.exn.day !== today()) { S.exn.day = today(); S.exn.count = 0; S.exn.dayStart = XEQ; S.exn.halt = ''; }
+    for (const t of S.exn.trades.filter(t => t.open)) if (!pos.some(p => p.position_id === t.pid)) { t.open = false; await ntfy(`Exness demo: ${t.name} trade closed`, `Closed by its stop-loss or target. Equity now ${XEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); }
+    if (EXN_MODE === 'close') for (const t of S.exn.trades.filter(t => t.open)) { try { await X.close(t.pid); t.open = false; await ntfy(`Exness demo: closed ${t.name}`, 'Closed because EXN_TRADE is set to close.', { priority: 3 }); } catch (e) { console.log('Exness close failed', e.message); } }
+    if (S.exn.dayStart && S.exn.halt !== today() && XEQ <= S.exn.dayStart * (1 - EXN_LIM.dayLoss / 100)) { S.exn.halt = today(); await ntfy('Exness demo: paused for today', `Down ${EXN_LIM.dayLoss}% today - no new trades until tomorrow. Open trades keep their stops.`, { priority: 4 }); }
+    if (!S.exn.hello) { S.exn.hello = Date.now(); await ntfy('Exness demo connected', `Account ${env.EXN_ACCOUNT_ID}: equity ${XEQ.toFixed(2)} ${(await X.account()).settings?.currency || ''}. Auto-trading is ${EXN_MODE === 'on' ? 'ON' : 'OFF'}: 1% risk per trade, up to ${EXN_LIM.maxOpen} open, ${EXN_LIM.maxDay} new a day.`, { priority: 3, tags: ['link'] }); }
+    console.log(`Exness: equity ${XEQ}, open positions ${pos.length}, mode ${EXN_MODE}`);
+  } catch (e) { console.log('Exness init failed: ' + e.message); X = null; await exWarn('init', 'Exness connection problem', e.message + ' - check the 4 EXN_ secrets on GitHub.'); }
+}
+async function exEnter(m, tf, c, ev, bo) {
+  if (!X || EXN_MODE !== 'on') return;
+  const key = m.id + ':' + tf + ':' + c.t; if (S.exn.done[key]) return;
+  const open = S.exn.trades.filter(t => t.open);
+  if (open.some(t => t.mid === m.id)) return;
+  if (open.length >= EXN_LIM.maxOpen) { console.log(`Exness: skip ${m.name}, ${EXN_LIM.maxOpen} trades already open`); return; }
+  if (S.exn.count >= EXN_LIM.maxDay || S.exn.halt === today()) { console.log(`Exness: skip ${m.name}, daily limit`); return; }
+  const name = exName(m.id);
+  if (!name) { S.exn.done[key] = Date.now(); await exWarn('noinst:' + m.id, `Exness: no ${m.name} on your account`, `Your Exness account doesn't offer ${m.name}, so that signal was not traded there.`); return; }
+  const cond = S.exn.cond[name] || (S.exn.cond[name] = await X.conditions(name));
+  const px = await X.lastBid(name), d = c.d, dist = Math.abs(c.e - (bo ? c.stopNow : c.sl));
+  if (!(dist > 0)) return;
+  const cs = +(cond.contract_size || 1), step = +(cond.volume_step || 0.01), vmin = +(cond.volume_min || step), vmax = +(cond.volume_max || 1e9);
+  const risk$ = XEQ * EXN_LIM.risk / 100; let vol = Math.floor(risk$ / (dist * cs) / step + 1e-9) * step;
+  if (vol < vmin) { S.exn.done[key] = Date.now(); await exWarn('small:' + m.id, `Exness: ${m.name} signal skipped`, `The smallest size (${vmin}) would risk about $${(vmin * cs * dist).toFixed(2)}, more than 1% of your demo ($${risk$.toFixed(2)}).`); return; }
+  vol = Math.min(vol, vmax);
+  const dg = cond.point_digits != null ? +cond.point_digits : (px >= 1000 ? 2 : px >= 10 ? 3 : 5), P = x => (+x).toFixed(dg), vd = (String(step).split('.')[1] || '').length;
+  const sl = px - d * dist, tp = !bo && c.tp2 != null ? px + d * Math.abs(c.tp2 - c.e) : null;
+  const body = { instrument: name, side: d > 0 ? 'buy' : 'sell', volume: vol.toFixed(vd), stop_loss_price: P(sl), comment: 'MySignals' }; if (tp != null) body.take_profit_price = P(tp);
+  await X.open(body);
+  const snap = await X.snapshot();
+  const pos = (snap.positions || []).filter(p => p.instrument === name && p.state !== 'closed').sort((a, b) => Date.parse(b.create_time) - Date.parse(a.create_time))[0];
+  const op = pos && pos.open_price ? +pos.open_price : px;
+  S.exn.trades.unshift({ mid: m.id, name: m.name, inst: name, tf, sigT: c.t, d, pid: pos && pos.position_id, open: true, op, off: op - c.e, sl: +P(sl), tp: tp != null ? +P(tp) : null, tp1: !bo && c.tp1 != null ? op + d * Math.abs(c.tp1 - c.e) : null, be: false, bo, dg, vol: +vol.toFixed(vd), t: Date.now() });
+  S.exn.trades = S.exn.trades.slice(0, 60); S.exn.done[key] = Date.now(); S.exn.count++;
+  await ntfy(`Exness demo: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} opened`, `${vol.toFixed(vd)} lots ${name} at about ${P(op)} · stop ${P(sl)}${tp != null ? ' · target ' + P(tp) : ' · trailing stop, no fixed target'} · risk about $${risk$.toFixed(2)} (1%).`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+}
+async function exManage(m, tf, ev, R) {
+  if (!X) return;
+  for (const t of S.exn.trades.filter(t => t.open && t.mid === m.id && t.tf === tf)) {
+    try {
+      const cur = ev.current;
+      if (t.bo) {
+        if (!cur || cur.t !== t.sigT) { await X.close(t.pid); t.open = false; await ntfy(`Exness demo: closed ${t.name}`, 'The exit rule fired (the trend ended).', { priority: 4, tags: ['checkered_flag'] }); continue; }
+        const ns = +(cur.stopNow + t.off).toFixed(t.dg);
+        if (t.d * (ns - t.sl) > 0) {
+          const px = await X.lastBid(t.inst);
+          if (t.d * (px - ns) <= 0) { await X.close(t.pid); t.open = false; await ntfy(`Exness demo: closed ${t.name}`, 'Price is already past the new stop - closed.', { priority: 4 }); continue; }
+          await X.setSLTP(t.pid, ns.toFixed(t.dg), t.tp != null ? t.tp.toFixed(t.dg) : null); t.sl = ns;
+          await ntfy(`Exness demo: ${t.name} stop moved`, `New stop ${ns.toFixed(t.dg)}.`, { priority: 2 });
+        }
+      } else if (!t.be && t.tp1 != null && R.length) {
+        const hi = Math.max(...R.slice(-3).map(k => k.h)) + t.off, lo = Math.min(...R.slice(-3).map(k => k.l)) + t.off;
+        if (t.d > 0 ? hi >= t.tp1 : lo <= t.tp1) { await X.setSLTP(t.pid, t.op.toFixed(t.dg), t.tp != null ? t.tp.toFixed(t.dg) : null); t.be = true; t.sl = t.op; await ntfy(`Exness demo: ${t.name} stop at entry`, 'First target reached - stop moved to the entry price.', { priority: 2 }); }
+      }
+    } catch (e) { console.log(`Exness manage ${t.name} failed: ${e.message}`); }
+  }
+}
+
 /* ---------- main ---------- */
 (async () => {
   S.started = S.started || Date.now();
   const markets = E.DEF, ok = [], bad = [];
+  await exInit();
   if (useCap) { try { await capLogin(); } catch (e) { bad.push('Capital.com login: ' + e.message); } }
   for (const tf of TFS) for (const m of markets) {
     const ms = E.TFMS[tf], HTF = E.HI[tf], sk = m.id + ':' + tf, bo = E.strategyFor(tf) === 'breakout';
@@ -101,6 +182,8 @@ async function series(m, tf, n) {
       const c = ev.current, news = E.newsBlock(tf, Date.now(), m.id) || E.riskBlock(tf, Date.now(), m.id), last = R[R.length - 1].c;
       console.log(`${m.name} ${tf} ${bo ? (ev.sid || 'daily') : 'pullback'}${news ? ' [' + news.n + ']' : ''}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.grade}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
       if (FULLTEST) continue;
+      await exManage(m, tf, ev, R);
+      if (c && ev.gate && !news && c.age <= 2 && E.entryState(c, last) === 'active') { try { await exEnter(m, tf, c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
       // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
       const held = S.bo[sk];
       if (bo && held) {
