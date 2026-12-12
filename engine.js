@@ -283,9 +283,97 @@
     }
     return res;
   }
+
+  /* ---------- daily strategy family (classic published rules, parameters fixed in advance — not fitted) ----------
+     bo55 : Turtle System 2 — 55-day breakout, exit on 20-day opposite break, stop 2 ATR
+     bo20 : Turtle System 1 — 20-day breakout, exit on 10-day opposite break, stop 2 ATR
+     ch55 : 55-day breakout with a 3 ATR "chandelier" trailing stop (from the best close since entry)
+     rsi2 : Connors RSI-2 mean reversion — with the 200-day trend, buy when RSI(2) < 10 (sell > 90),
+            exit when price closes back above (below) the 5-day average, safety stop 3 ATR */
+  const DAILY = {
+    bo55: { name: '55-day breakout (Turtle 2)', kind: 'bo', entry: 55, exit: 20, stopAtr: 2 },
+    bo20: { name: '20-day breakout (Turtle 1)', kind: 'bo', entry: 20, exit: 10, stopAtr: 2 },
+    ch55: { name: '55-day breakout + 3 ATR trailing stop', kind: 'ch', entry: 55, stopAtr: 2, chand: 3 },
+    rsi2: { name: 'RSI-2 pullback in the 200-day trend', kind: 'mr', stopAtr: 3 }
+  };
+  function sma(a, n) { const o = new Array(a.length).fill(null); let s = 0; for (let i = 0; i < a.length; i++) { s += a[i]; if (i >= n) s -= a[i - n]; if (i >= n - 1) o[i] = s / n; } return o; }
+  function dailyCtx(X) { return { at20: atr(X.h, X.l, X.c, 20), r2: rsi(X.c, 2), s5: sma(X.c, 5), s200: sma(X.c, 200) }; }
+  function dSignal(X, K, P, i) {
+    const a = K.at20[i]; if (a == null) return null; const c = X.c[i];
+    if (P.kind === 'mr') {
+      if (K.s200[i] == null || K.r2[i] == null) return null;
+      const d = c > K.s200[i] && K.r2[i] < 10 ? 1 : c < K.s200[i] && K.r2[i] > 90 ? -1 : 0; if (!d) return null;
+      const r = P.stopAtr * a; return { i, t: X.t[i], d, e: c, sl: c - d * r, r, atr: a, checks: [d > 0 ? 'Above the 200-day average (uptrend) and RSI(2) under 10 — a sharp dip' : 'Below the 200-day average (downtrend) and RSI(2) over 90 — a sharp bounce'] };
+    }
+    if (i < P.entry + 1) return null;
+    let hi = -Infinity, lo = Infinity; for (let k = i - P.entry; k < i; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+    const d = c > hi ? 1 : c < lo ? -1 : 0; if (!d) return null;
+    const r = P.stopAtr * a; return { i, t: X.t[i], d, e: c, sl: c - d * r, r, atr: a, checks: [(d > 0 ? 'Closed above the highest high of the last ' : 'Closed below the lowest low of the last ') + P.entry + ' days'] };
+  }
+  function chanLevel(X, j, d, n) { let v = d > 0 ? Infinity : -Infinity; for (let k = j - n; k < j; k++) v = d > 0 ? Math.min(v, X.l[k]) : Math.max(v, X.h[k]); return v; }
+  // stop to use for day j (decided from data up to j-1) and whether the rule exit fires at the close of day j
+  function dManage(X, K, P, s, j, st) {
+    if (P.kind === 'bo') { const ex = chanLevel(X, j, s.d, P.exit); return { stop: s.d > 0 ? Math.max(s.sl, ex) : Math.min(s.sl, ex), exitClose: s.d > 0 ? X.c[j] < ex : X.c[j] > ex }; }
+    if (P.kind === 'ch') { st.best = st.best == null ? s.e : (s.d > 0 ? Math.max(st.best, X.c[j - 1]) : Math.min(st.best, X.c[j - 1])); const tr = st.best - s.d * P.chand * K.at20[j - 1]; return { stop: s.d > 0 ? Math.max(s.sl, tr) : Math.min(s.sl, tr), exitClose: false }; }
+    return { stop: s.sl, exitClose: K.s5[j] != null && (s.d > 0 ? X.c[j] > K.s5[j] : X.c[j] < K.s5[j]) };
+  }
+  function dSim(X, K, P, s, costR) {
+    const st = {};
+    for (let j = s.i + 1; j < X.c.length; j++) {
+      const m = dManage(X, K, P, s, j, st);
+      if (s.d > 0 ? X.l[j] <= m.stop : X.h[j] >= m.stop) return { r: s.d * (m.stop - s.e) / s.r - costR, j, st: 'stop' };
+      if (m.exitClose) return { r: s.d * (X.c[j] - s.e) / s.r - costR, j, st: 'exit' };
+    }
+    return null;
+  }
+  function dRun(X, K, P, spread) {
+    const n = X.c.length, split = Math.floor(n * 0.6), trades = []; let busyTo = -1, open = null;
+    for (let i = 201; i < n; i++) {
+      if (i <= busyTo) continue; const s = dSignal(X, K, P, i); if (!s) continue;
+      const z = i < n - 1 ? dSim(X, K, P, s, spread * s.e / s.r) : null;
+      if (!z) { open = s; break; }
+      trades.push({ i, t: s.t, d: s.d, oos: i >= split, r: z.r }); busyTo = z.j;
+    }
+    const rs = trades.map(t => t.r), S = stats(rs), O = stats(trades.filter(t => t.oos).map(t => t.r));
+    let ts = 0; if (rs.length > 2) { const sd = Math.sqrt(rs.reduce((a, b) => a + (b - S.exp) ** 2, 0) / (rs.length - 1)); ts = sd ? S.exp / (sd / Math.sqrt(rs.length)) : 0; }
+    return { trades, stats: S, oosStats: O, isStats: stats(trades.filter(t => !t.oos).map(t => t.r)), tscore: ts, open };
+  }
+  // test every daily strategy on this market; use the best one that clearly passes.
+  // Choosing among 4 raises the chance that one looks good by luck, so the bar is higher (t-score 2.0, not 1.5).
+  function evaluateDaily(R, opt) {
+    opt = opt || {}; const X = prep(R), n = X.c.length, K = dailyCtx(X), spread = opt.spread || 0;
+    const res = { strategy: 'breakout', n, trades: [], gate: false, grade: 'C', why: '', current: null, tscore: 0, profile: 'D', all: {} };
+    if (n < 260) { res.why = 'Not enough price history to test this market yet.'; res.stats = stats([]); res.oosStats = stats([]); res.isStats = stats([]); return res; }
+    let best = null;
+    for (const k in DAILY) {
+      const z = dRun(X, K, DAILY[k], spread); res.all[k] = { name: DAILY[k].name, n: z.stats.n, exp: z.stats.exp, win: z.stats.win, t: z.tscore, oos: z.oosStats.exp, oosN: z.oosStats.n, dd: z.stats.dd, pf: z.stats.pf };
+      z.pass = z.stats.n >= 15 && z.tscore >= 2.0 && z.stats.pf >= 1.3 && z.oosStats.n >= 5 && z.oosStats.exp > 0; z.k = k;
+      if (!best || (z.pass && !best.pass) || (z.pass === best.pass && z.tscore > best.tscore)) best = z;
+    }
+    const P = DAILY[best.k]; res.sid = best.k; res.sname = P.name;
+    Object.assign(res, { trades: best.trades, stats: best.stats, oosStats: best.oosStats, isStats: best.isStats, tscore: best.tscore, gate: best.pass });
+    res.grade = !res.gate ? 'C' : (best.tscore >= 2.6 && best.stats.exp >= 0.2 && best.oosStats.exp >= 0.1) ? 'A' : 'B';
+    const S = res.stats, O = res.oosStats;
+    if (!res.gate) res.why = `Best of 4 daily strategies here: ${P.name} — ` + (S.n < 15 ? `only ${S.n} past trades, too few to trust.` : S.exp <= 0 ? `lost money (${fmtR(S.exp)} per trade).` : O.exp <= 0 ? `worked before but not recently.` : `${S.n} trades, ${fmtR(S.exp)} each, but could still be luck.`);
+    let hi = -Infinity, lo = Infinity; for (let k = n - 55; k < n; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+    res.last = { t: X.t[n - 1], c: X.c[n - 1], prev: X.c[n - 2], atr: K.at20[n - 1], hi55: hi, lo55: lo, trend: 0, htf: null, adx: null, closes: X.c.slice(-60), sid: best.k, rsi2: K.r2[n - 1], s200: K.s200[n - 1] };
+    if (best.open) {
+      const s = best.open; s.age = n - 1 - s.i; s.done = null;
+      let stopNow = s.sl;
+      if (P.kind === 'ch') { let best = s.e; for (let j = s.i + 1; j < n; j++) best = s.d > 0 ? Math.max(best, X.c[j]) : Math.min(best, X.c[j]); const tr = best - s.d * P.chand * K.at20[n - 1]; stopNow = s.d > 0 ? Math.max(s.sl, tr) : Math.min(s.sl, tr); }
+      if (P.kind === 'bo') stopNow = s.d > 0 ? Math.max(s.sl, chanLevel(X, n, s.d, P.exit)) : Math.min(s.sl, chanLevel(X, n, s.d, P.exit));
+      const exitText = P.kind === 'bo' ? `Each day move the stop to the ${P.exit}-day ${s.d > 0 ? 'low' : 'high'}; exit when it's hit.` :
+        P.kind === 'ch' ? `Each day move the stop to ${P.chand} × ATR ${s.d > 0 ? 'below the highest' : 'above the lowest'} close since entry.` :
+        `Exit when a day closes ${s.d > 0 ? 'above' : 'below'} the 5-day average (now ${(K.s5[n - 1] || 0).toFixed(2)}). Stop stays fixed.`;
+      Object.assign(s, { trail: stopNow, stopNow, tp1: null, tp2: null, f: 0, t1: 0, t2: Infinity, profile: 'D', pname: P.name, strat: 'bo', sid: best.k, exitText });
+      res.current = s;
+    }
+    return res;
+  }
+
   // which strategy each timeframe uses
   const strategyFor = tf => tf === '1d' ? 'breakout' : 'pullback';
-  function evaluateFor(tf, R, H, opt) { return strategyFor(tf) === 'breakout' ? evaluateBreakout(R, opt) : evaluate(R, H, opt); }
+  function evaluateFor(tf, R, H, opt) { return strategyFor(tf) === 'breakout' ? evaluateDaily(R, opt) : evaluate(R, H, opt); }
   /* ---------- shared settings: markets, timeframes, news calendar ---------- */
   const TFMS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
   const HI = { '15m': '1h', '1h': '4h', '4h': '1d', '1d': null };
@@ -301,13 +389,40 @@
   // US news (BLS and Federal Reserve schedules), New York time converted to UTC
   function usDST(y, m, d) { const sun = (mo, n) => { const f = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay(); return 1 + (7 - f) % 7 + 7 * (n - 1); }; if (m < 3 || m > 11) return false; if (m > 3 && m < 11) return true; return m === 3 ? d >= sun(3, 2) : d < sun(11, 1); }
   const ET = (ds, h, mi) => { const [y, m, d] = ds.split('-').map(Number); return Date.UTC(y, m - 1, d, h + (usDST(y, m, d) ? 4 : 5), mi); };
+  // mk: which markets an event moves ('all' = every market). Sources: BLS, Federal Reserve, ECB, EIA calendars.
+  const CET = (ds, h, mi) => { const [y, m, d] = ds.split('-').map(Number); return Date.UTC(y, m - 1, d, h - 1, mi); }; // ECB dates fall in CET winter / CEST handled below
+  const CEST = (ds, h, mi) => { const [y, m, d] = ds.split('-').map(Number); return Date.UTC(y, m - 1, d, h - 2, mi); };
   const EVENTS = [].concat(
-    ['2027-01-13', '2027-02-11', '2027-03-10', '2027-04-13', '2027-05-12', '2027-06-10', '2027-07-14', '2027-08-11', '2027-09-14', '2027-10-14', '2027-11-10', '2027-12-10'].map(d => ({ t: ET(d, 8, 30), n: 'US CPI inflation' })),
-    ['2027-01-08', '2027-02-05', '2027-03-05', '2027-04-02', '2027-05-07', '2027-06-04', '2027-07-02', '2027-08-06', '2027-09-03', '2027-10-08', '2027-11-05', '2027-12-03'].map(d => ({ t: ET(d, 8, 30), n: 'US jobs report' })),
-    ['2027-01-27', '2027-03-17', '2027-04-28', '2027-06-09', '2027-07-28', '2027-09-15', '2027-11-17'].map(d => ({ t: ET(d, 14, 0), n: 'Fed rate decision' }))).sort((a, b) => a.t - b.t);
-  const nextNews = now => EVENTS.find(e => e.t > (now || Date.now()) - 30 * 6e4);
-  function newsBlock(tf, now) { now = now || Date.now(); const w = NEWSWIN[tf] || [120, 30]; return EVENTS.find(e => e.t - now < w[0] * 6e4 && now - e.t < w[1] * 6e4) || null; }
+    ['2027-01-13', '2027-02-11', '2027-03-10', '2027-04-13', '2027-05-12', '2027-06-10', '2027-07-14', '2027-08-11', '2027-09-14', '2027-10-14', '2027-11-10', '2027-12-10'].map(d => ({ t: ET(d, 8, 30), n: 'US CPI inflation', mk: 'all' })),
+    ['2027-01-08', '2027-02-05', '2027-03-05', '2027-04-02', '2027-05-07', '2027-06-04', '2027-07-02', '2027-08-06', '2027-09-03', '2027-10-08', '2027-11-05', '2027-12-03'].map(d => ({ t: ET(d, 8, 30), n: 'US jobs report', mk: 'all' })),
+    ['2027-01-27', '2027-03-17', '2027-04-28', '2027-06-09', '2027-07-28', '2027-09-15', '2027-10-27', '2027-11-17'].map(d => ({ t: ET(d, 14, 0), n: 'Fed rate decision', mk: 'all' })),
+    ['2026-12-17', '2027-02-04', '2027-03-18'].map(d => ({ t: CET(d, 14, 15), n: 'ECB rate decision', mk: ['eur', 'gold', 'silver'] })),
+    ['2027-04-29', '2027-06-10', '2027-07-22', '2027-09-09', '2027-10-28'].map(d => ({ t: CEST(d, 14, 15), n: 'ECB rate decision', mk: ['eur', 'gold', 'silver'] })),
+    [{ t: CET('2027-12-16', 14, 15), n: 'ECB rate decision', mk: ['eur', 'gold', 'silver'] }]).sort((a, b) => a.t - b.t);
+  // weekly US oil inventories (EIA): Wednesdays 10:30 New York time — oil only, short timeframes only
+  function eiaNear(now, before, after) { const d = new Date(now); for (let k = -1; k <= 1; k++) { const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + k)); if (x.getUTCDay() !== 3) continue; const ds = x.toISOString().slice(0, 10), t = ET(ds, 10, 30); if (t - now < before && now - t < after) return { t, n: 'US oil inventories (EIA)', mk: ['oil'] }; } return null; }
+  const hits = (e, id) => !id || e.mk === 'all' || (Array.isArray(e.mk) && e.mk.includes(id));
+  const nextNews = (now, id) => EVENTS.find(e => e.t > (now || Date.now()) - 30 * 6e4 && hits(e, id));
+  function newsBlock(tf, now, id) {
+    now = now || Date.now(); const w = NEWSWIN[tf] || [120, 30];
+    const e = EVENTS.find(e => hits(e, id) && e.t - now < w[0] * 6e4 && now - e.t < w[1] * 6e4); if (e) return e;
+    if (id === 'oil' && tf !== '1d') return eiaNear(now, w[0] * 6e4, w[1] * 6e4);
+    return null;
+  }
+  // other things that cause surprise losses: thin holiday markets, weekend gaps, the daily rollover, earnings
+  function riskBlock(tf, now, id) {
+    now = now || Date.now(); const d = new Date(now), mo = d.getUTCMonth() + 1, day = d.getUTCDate(), crypto = id === 'btc' || id === 'eth';
+    if (!crypto && ((mo === 12 && day >= 24) || (mo === 1 && day <= 2))) return { n: 'Holiday markets (thin trading, wide spreads)', t: now };
+    if (id === 'nvda' && [[2, 18, 3, 1], [5, 18, 6, 1], [8, 18, 9, 1], [11, 12, 11, 26]].some(([m1, d1, m2, d2]) => (mo > m1 || (mo === m1 && day >= d1)) && (mo < m2 || (mo === m2 && day <= d2)))) return { n: 'Nvidia earnings season (usual dates — a big gap is likely)', t: now };
+    if (tf !== '1d' && !crypto) {
+      const ny = new Date(now - (usDST(d.getUTCFullYear(), mo, day) ? 4 : 5) * 36e5), wd = ny.getUTCDay(), hr = ny.getUTCHours() + ny.getUTCMinutes() / 60;
+      if (wd === 5 && hr >= 15) return { n: 'Weekend gap risk (no new short-term trades late Friday)', t: now };
+      if (hr >= 16.75 && hr < 17.5) return { n: 'Daily rollover (spreads widen)', t: now };
+    }
+    return null;
+  }
 
-  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, evaluateBreakout, BO, evaluateFor, strategyFor };
+
+  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, riskBlock, evaluateDaily, DAILY, evaluateBreakout, BO, evaluateFor, strategyFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine; else root.Engine = Engine;
 })(typeof self !== 'undefined' ? self : this);

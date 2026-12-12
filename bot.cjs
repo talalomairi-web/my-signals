@@ -93,6 +93,7 @@ async function series(m, tf, n) {
       if (S.seen[sk] === lastT && !env.FULL) { if (!ok.includes(m.name)) ok.push(m.name); S.fail[m.id] = 0; continue; }
       const { R, via } = await series(m, tf, 3000);
       if (R.length < 200) throw Error('only ' + R.length + ' candles');
+      if (FULLTEST && env.STRATEGY === 'daily') { const v = E.evaluateDaily(R, { spread: m.spr || 5e-4 }); for (const k in v.all) { const a = v.all[k]; console.log(`  ${m.name} DAILY ${k}: ${a.n} trades, win ${Math.round(a.win * 100)}%, ${fR(a.exp)} each, t ${a.t.toFixed(2)}, recent ${a.oosN} ${fR(a.oos)}, maxDD ${a.dd.toFixed(1)}R`); } console.log(`  ${m.name} CHOSEN ${v.sid} gate ${v.gate} grade ${v.grade}`); continue; }
       if (FULLTEST && env.STRATEGY === 'breakout') { const b = E.evaluateBreakout(R, { spread: m.spr || 5e-4 }), B = b.stats, O = b.oosStats; console.log(`  ${m.name} BREAKOUT ${tf}: ${B.n} trades, win ${Math.round(B.win * 100)}%, ${fR(B.exp)} each, pf ${B.pf.toFixed(2)}, t ${b.tscore.toFixed(2)}, recent ${O.n} ${fR(O.exp)}, maxDD ${B.dd.toFixed(1)}R -> grade ${b.grade}`); continue; }
       let H = null; if (HTF) { try { H = (await series(m, HTF, 1000)).R; } catch (e) { } }
       const ev = E.evaluateFor(tf, R, H, { ms, hms: HTF ? E.TFMS[HTF] : 0, spread: m.spr || 5e-4 });
