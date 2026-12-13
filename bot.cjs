@@ -85,7 +85,7 @@ async function series(m, tf, n) {
 /* ---------- Exness demo auto-trading (runs on this server, also when your phone is off) ---------- */
 const EXN_ON = !!(env.EXN_API_KEY && env.EXN_PRIVATE_KEY && env.EXN_ACCOUNT_ID && env.EXN_GATEWAY);
 const EXN_MODE = String(env.EXN_TRADE || 'on').trim().toLowerCase(); // on | off (no new trades) | close (close all, no new trades)
-const EXN_LIM = { risk: 1, maxOpen: 3, maxDay: 3, dayLoss: 3 };
+const EXN_LIM = { risk: 1, maxOpen: Infinity, maxDay: Infinity, dayLoss: Infinity }; // demo: no limit on the number of trades (one per market at a time)
 const EXN_BASE = { gold: ['XAUUSD'], silver: ['XAGUSD'], oil: ['USOIL', 'XTIUSD', 'WTI'], btc: ['BTCUSD'], eth: ['ETHUSD'], eur: ['EURUSD'], nvda: ['NVDA'] };
 let X = null, XEQ = 0;
 const today = () => new Date().toISOString().slice(0, 10);
@@ -107,7 +107,7 @@ async function exInit() {
     for (const t of S.exn.trades.filter(t => t.open)) if (!pos.some(p => p.position_id === t.pid)) { t.open = false; await ntfy(`Exness demo: ${t.name} trade closed`, `Closed by its stop-loss or target. Equity now ${XEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); }
     if (EXN_MODE === 'close') for (const t of S.exn.trades.filter(t => t.open)) { try { await X.close(t.pid); t.open = false; await ntfy(`Exness demo: closed ${t.name}`, 'Closed because EXN_TRADE is set to close.', { priority: 3 }); } catch (e) { console.log('Exness close failed', e.message); } }
     if (S.exn.dayStart && S.exn.halt !== today() && XEQ <= S.exn.dayStart * (1 - EXN_LIM.dayLoss / 100)) { S.exn.halt = today(); await ntfy('Exness demo: paused for today', `Down ${EXN_LIM.dayLoss}% today - no new trades until tomorrow. Open trades keep their stops.`, { priority: 4 }); }
-    if (!S.exn.hello) { S.exn.hello = Date.now(); await ntfy('Exness demo connected', `Account ${env.EXN_ACCOUNT_ID}: equity ${XEQ.toFixed(2)} ${(await X.account()).settings?.currency || ''}. Auto-trading is ${EXN_MODE === 'on' ? 'ON' : 'OFF'}: 1% risk per trade, up to ${EXN_LIM.maxOpen} open, ${EXN_LIM.maxDay} new a day.`, { priority: 3, tags: ['link'] }); }
+    if (!S.exn.hello) { S.exn.hello = Date.now(); await ntfy('Exness demo connected', `Account ${env.EXN_ACCOUNT_ID}: equity ${XEQ.toFixed(2)} ${(await X.account()).settings?.currency || ''}. Auto-trading is ${EXN_MODE === 'on' ? 'ON' : 'OFF'}: 1% risk per trade, no limit on the number of trades (one per market at a time).`, { priority: 3, tags: ['link'] }); }
     console.log(`Exness: equity ${XEQ}, open positions ${pos.length}, mode ${EXN_MODE}`);
   } catch (e) { console.log('Exness init failed: ' + e.message); X = null; await exWarn('init', 'Exness connection problem', e.message + ' - check the 4 EXN_ secrets on GitHub.'); }
 }
