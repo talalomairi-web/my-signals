@@ -225,7 +225,21 @@ async function getCap(epic,tf,total){const ms=tfMs(tf),px=o=>o?+(o.bid??o.ask):N
   if(!add.length)break;out=add.concat(out);to=out[0].t-1000;if(!p&&a.length<20)break}
  const now=Date.now();return out.filter(k=>k.t+ms<=now)}
 async function calibAlt(m,R,tf){if(!m.alt)return;try{const B=await getBinance(m.alt,tf,5),bl=B[B.length-1],tl=R[R.length-1];if(bl&&tl&&Math.abs(bl.t-tl.t)<tfMs(tf)){m.altOff=+(tl.c-bl.c).toFixed(6);save()}}catch(e){}}
-async function series(m,tf,s,total){if(capOn()&&m.cap){const R=await getCap(m.cap,tf,total);if(s){s.alt=false;s.via='cap'}return R}
+/* ---------- price history kept on the phone: only the newest candles are downloaded each time ---------- */
+const CKEY=(src,sym,tf)=>'ms-c:'+src+':'+sym+':'+tf;
+function cGet(k){try{const v=localStorage.getItem(k);if(!v)return null;const o=JSON.parse(v);return{at:o.at,R:o.R.map(a=>({t:a[0],o:a[1],h:a[2],l:a[3],c:a[4],v:0}))}}catch(e){return null}}
+function cSet(k,R){const dg=x=>+x.toPrecision(8);const v=JSON.stringify({at:Date.now(),R:R.map(k=>[k.t,dg(k.o),dg(k.h),dg(k.l),dg(k.c)])});
+ try{localStorage.setItem(k,v)}catch(e){try{for(const x of Object.keys(localStorage))if(x.startsWith('ms-c:')&&x!==k)localStorage.removeItem(x);localStorage.setItem(k,v)}catch(e2){}}}
+async function cached(key,total,all,recent){const c=total>50?cGet(key):null;
+ if(c&&c.R.length>=Math.min(260,total)&&Date.now()-c.at<20*864e5){try{const N=await recent();
+   if(N.length&&N[0].t<=c.R[c.R.length-1].t){const mp=new Map(c.R.map(k=>[k.t,k]));for(const k of N)mp.set(k.t,k);const R=[...mp.values()].sort((a,b)=>a.t-b.t).slice(-total);cSet(key,R);return R}}catch(e){if(Date.now()-c.at<36e5)return c.R}}
+ const R=await all();if(total>50&&R.length)cSet(key,R);return R}
+async function series(m,tf,s,total){total=total||1000;const big=total>50;
+ if(capOn()&&m.cap){const R=await cached(CKEY('cap',m.cap,tf),total,()=>getCap(m.cap,tf,total),()=>getCap(m.cap,tf,300));if(s){s.alt=false;s.via='cap'}return R}
+ if(big&&m.src==='bn'){try{const R=await cached(CKEY('bn',m.data,tf),total,()=>getBinance(m.data,tf,total),()=>getBinance(m.data,tf,300));if(s){s.alt=false;s.via='bn'}return R}catch(e){}}
+ if(big&&m.src==='bf'){try{const R=await cached(CKEY('bf',m.data,tf),total,()=>getBinanceF(m.data,tf,total),()=>getBinanceF(m.data,tf,300));if(s){s.alt=false;s.via='bf';calibAlt(m,R,tf)}return R}catch(e){}}
+ return seriesRaw(m,tf,s,total)}
+async function seriesRaw(m,tf,s,total){if(capOn()&&m.cap){const R=await getCap(m.cap,tf,total);if(s){s.alt=false;s.via='cap'}return R}
  if(m.src==='bn'){try{const R=await getBinance(m.data,tf,total);if(s){s.alt=false;s.via='bn'}return R}catch(e){if(!(C.key&&m.td))throw e;const R=await getTD(m.td,tf,total);if(s){s.alt=false;s.via='td'}return R}}
  if(m.src==='bf'){try{const R=await getBinanceF(m.data,tf,total);if(s){s.alt=false;s.via='bf';calibAlt(m,R,tf)}return R}catch(e){}
   if(C.key&&m.td){try{const R=await getTD(m.td,tf,total);if(s){s.alt=false;s.via='td';calibAlt(m,R,tf)}return R}catch(e){}}
@@ -387,11 +401,11 @@ function card(m){const s=ST[m.id]||{};
 const CAL=new Set();let pendR=false;
 function renderNow(){const ae=document.activeElement;if(ae&&(ae.tagName==='SELECT'||(ae.tagName==='INPUT'&&ae.type!=='checkbox'))&&$('#now').contains(ae)){renderNow.pend=true;return}renderNow.pend=false;const act=C.mk.map(m=>({m,p:plan(m,ST[m.id]||{})})).filter(x=>x.p);
  const ready=C.mk.filter(m=>ST[m.id]&&ST[m.id].ev).length;
- $('#now').innerHTML=`<h2>${act.length?'Trades to take now':'No trades right now'}</h2>`+(act.length?act.map(({m,p})=>`<a href="#c-${m.id}" class="${p.d>0?'buy':'sell'}"><span><b class="k">${p.d>0?'BUY':'SELL'}</b> ${esc(m.name||m.sym)} <span class="grade ${p.practice?'C':p.grade}">${p.practice?'Practice':p.grade}</span></span><span class="small mute">${p.st==='active'?'enter now':p.st==='join'?'join trend':'limit at '+fp(p.e+effOff(m))}</span></a>`).join(''):
-  `<p class="small mute" style="margin:0">${ready<C.mk.length?`Testing markets… (${ready} of ${C.mk.length} ready)`:`All ${C.mk.length} markets checked. A trade appears here, with an alert, when a market passes every rule — on the ${C.tf} chart that can be a few times a week.`}</p>`)+autoPanel()}
+ const nowHtml=`<h2>${act.length?'Trades to take now':'No trades right now'}</h2>`+(act.length?act.map(({m,p})=>`<a href="#c-${m.id}" class="${p.d>0?'buy':'sell'}"><span><b class="k">${p.d>0?'BUY':'SELL'}</b> ${esc(m.name||m.sym)} <span class="grade ${p.practice?'C':p.grade}">${p.practice?'Practice':p.grade}</span></span><span class="small mute">${p.st==='active'?'enter now':p.st==='join'?'join trend':'limit at '+fp(p.e+effOff(m))}</span></a>`).join(''):
+  `<p class="small mute" style="margin:0">${ready<C.mk.length?`Testing markets… (${ready} of ${C.mk.length} ready)`:`All ${C.mk.length} markets checked. A trade appears here, with an alert, when a market passes every rule — on the ${C.tf} chart that can be a few times a week.`}</p>`)+autoPanel();if(nowHtml!==renderNow.last){renderNow.last=nowHtml;$('#now').innerHTML=nowHtml}}
 function renderCards(){const ae=document.activeElement;if(ae&&ae.tagName==='INPUT'&&$('#grid').contains(ae)){pendR=true;return}pendR=false;
  const rank=m=>{const s=ST[m.id]||{},p=plan(m,s);return p?(p.grade==='A'?0:1):s.ev&&s.ev.gate?2:3};
- $('#grid').innerHTML=C.mk.slice().sort((a,b)=>rank(a)-rank(b)).map(card).join('');renderNow()}
+ const gh=C.mk.slice().sort((a,b)=>rank(a)-rank(b)).map(card).join('');if(gh!==renderCards.last){renderCards.last=gh;$('#grid').innerHTML=gh}renderNow()}
 function renderScore(){const done=TR.filter(t=>t.st!=='open'),w=done.filter(t=>t.r>0),tot=done.reduce((x,t)=>x+t.r,0),risk$=C.acct*C.risk/100;
  $('#kpi').innerHTML=[[done.length,'Closed trades'],[done.length?Math.round(w.length/done.length*100)+'%':'—','Win rate'],[fR(tot),'Total result'],[(tot>=0?'+$':'-$')+Math.abs(tot*risk$).toFixed(0),'At your risk size']].map(([v,l],i)=>`<div><b style="${i>=2&&done.length?'color:'+(tot>=0?'var(--buy)':'var(--sell)'):''}">${v}</b><span>${l}</span></div>`).join('');
  const res=t=>{if(t.st==='open'){const s=ST[t.mid],p=s&&(s.live??(s.ev&&s.ev.last.c));return'Open'+(t.hit1?' · TP1 ✓':'')+(p?` <span style="color:${liveR(t,p)>=0?'var(--buy)':'var(--sell)'}">${fR(liveR(t,p))}</span>`:'')}
