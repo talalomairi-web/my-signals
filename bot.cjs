@@ -14,7 +14,8 @@ const CAPENV = env.CAP_ENV === 'live' ? 'live' : 'demo';
 const CAPBASE = CAPENV === 'live' ? 'https://api-capital.backend-capital.com' : 'https://demo-api-capital.backend-capital.com';
 const useCap = !!(env.CAP_KEY && env.CAP_ID && env.CAP_PW);
 const STATE = 'bot-state.json';
-const FULLTEST = !!env.FULL; // manual test run: evaluate every market, send nothing
+const FULLTEST = !!env.FULL;
+const RELAXED = String(env.RELAXED || 'on').toLowerCase() !== 'off'; // also trade / alert 'weaker proof' (grade C) setups // manual test run: evaluate every market, send nothing
 let S = {}; try { S = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { }
 S.sent = S.sent || {}; S.bo = S.bo || {};
 S.exn = S.exn || {}; S.exn.trades = S.exn.trades || []; S.exn.done = S.exn.done || {}; S.exn.cond = S.exn.cond || {}; S.exn.warned = S.exn.warned || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
@@ -180,20 +181,21 @@ async function exManage(m, tf, ev, R) {
       const ev = E.evaluateFor(tf, R, H, { ms, hms: HTF ? E.TFMS[HTF] : 0, spread: m.spr || 5e-4 });
       S.seen[sk] = R[R.length - 1].t; S.fail[m.id] = 0; if (!ok.includes(m.name)) ok.push(m.name);
       const c = ev.current, news = E.newsBlock(tf, Date.now(), m.id) || E.riskBlock(tf, Date.now(), m.id), last = R[R.length - 1].c;
-      console.log(`${m.name} ${tf} ${bo ? (ev.sid || 'daily') : 'pullback'}${news ? ' [' + news.n + ']' : ''}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.grade}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
+      console.log(`${m.name} ${tf} ${bo ? (ev.sid || 'daily') : 'pullback'}${news ? ' [' + news.n + ']' : ''}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.gate ? ev.grade : ev.weak ? 'C-weak' : 'C'}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
       if (FULLTEST) continue;
       await exManage(m, tf, ev, R);
-      if (c && ev.gate && !news && c.age <= 2 && E.entryState(c, last) === 'active') { try { await exEnter(m, tf, c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
+      const ok2 = ev.gate || (RELAXED && ev.weak);
+      if (c && ok2 && !news && c.age <= 2 && E.entryState(c, last) === 'active') { try { await exEnter(m, tf, c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
       // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
       const held = S.bo[sk];
       if (bo && held) {
         if (!c || c.t !== held.t) { await ntfy(`EXIT ${m.name} (1 day)`, `The exit rule fired - close the ${held.d > 0 ? 'BUY' : 'SELL'} trade from ${fp(held.e)} if it is still open. Price now ${fp(last)}.`, { priority: 4, tags: ['checkered_flag'] }); delete S.bo[sk]; }
         else if (held.d * (c.stopNow - held.stop) > 0) { held.stop = c.stopNow; await ntfy(`${m.name}: move stop to ${fp(c.stopNow)}`, `Breakout trade from ${fp(held.e)} is still running. New stop ${fp(c.stopNow)}. ${c.exitText || ''} Price now ${fp(last)}.`, { priority: 3, tags: ['arrow_up_small'] }); }
       }
-      if (!c || !ev.gate || news || c.age > 2 || E.entryState(c, last) !== 'active') continue;
+      if (!c || !ok2 || news || c.age > 2 || E.entryState(c, last) !== 'active') continue;
       const key = m.id + ':' + tf + ':' + c.t; if (S.sent[key]) continue;
       const units = ACCOUNT * RISK / 100 / c.r, lots = Math.floor(units / m.cs * 100) / 100, st = ev.stats;
-      const title = `${c.d > 0 ? 'BUY' : 'SELL'} ${m.name} (${tf}) - Grade ${ev.grade}`;
+      const title = `${c.d > 0 ? 'BUY' : 'SELL'} ${m.name} (${tf}) - Grade ${ev.gate ? ev.grade : 'C (weaker proof)'}`;
       const exits = bo ? `Strategy: ${c.pname}. No fixed target. ${c.exitText} You'll get an alert when to move the stop and when to exit.` :
         (c.tp1 != null ? `TP1 ${fp(c.tp1)} (close half, then stop to entry) · TP2 ${fp(c.tp2)}` : `Target ${fp(c.tp2)} (close all)`);
       const msg = `Entry ${fp(c.e)} · Stop ${fp(bo ? c.stopNow : c.sl)}\n${exits}` +

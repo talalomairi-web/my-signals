@@ -197,6 +197,7 @@
         `Results too close to luck (${S.n} trades, ${fmtR(S.exp)} per trade).`;
     }
     res.grade = !res.gate ? 'C' : (tsc >= 2.2 && S.exp >= 0.2 && O.exp >= 0.1) ? 'A' : 'B';
+    res.weak = !res.gate && S.n >= 10 && S.exp >= 0.05 && S.pf >= 1.1 && (O.n < 3 || O.exp > 0);
     // the latest closed candle(s)
     for (let i = n - 1; i >= Math.max(210, n - 3); i--) {
       const s = setupAt(X, i, H ? hd[i] : undefined);
@@ -353,6 +354,7 @@
     const P = DAILY[best.k]; res.sid = best.k; res.sname = P.name;
     Object.assign(res, { trades: best.trades, stats: best.stats, oosStats: best.oosStats, isStats: best.isStats, tscore: best.tscore, gate: best.pass });
     res.grade = !res.gate ? 'C' : (best.tscore >= 2.6 && best.stats.exp >= 0.2 && best.oosStats.exp >= 0.1) ? 'A' : 'B';
+    res.weak = !res.gate && best.stats.n >= 10 && best.stats.exp >= 0.05 && best.stats.pf >= 1.1 && (best.oosStats.n < 3 || best.oosStats.exp > 0);
     const S = res.stats, O = res.oosStats;
     if (!res.gate) res.why = `Best of 4 daily strategies here: ${P.name} — ` + (S.n < 15 ? `only ${S.n} past trades, too few to trust.` : S.exp <= 0 ? `lost money (${fmtR(S.exp)} per trade).` : O.exp <= 0 ? `worked before but not recently.` : `${S.n} trades, ${fmtR(S.exp)} each, but could still be luck.`);
     let hi = -Infinity, lo = Infinity; for (let k = n - 55; k < n; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
