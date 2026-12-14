@@ -122,6 +122,7 @@ ol.steps{padding-left:20px;font-size:14px;margin:6px 0}ol.steps li{margin:4px 0}
     <label>Account balance ($)<input id="acct" type="number" min="0" step="50"></label>
     <label>Risk per trade %<input id="risk" type="number" min="0.1" max="3" step="0.1"></label>
   </div>
+  <label style="display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px;margin:0 0 6px"><input type="checkbox" id="join" style="width:22px;height:22px;min-height:0;accent-color:var(--acc)"> Demo auto-trading: also join trends that are already running (at today's trailing stop)</label>
   <label style="display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px;margin:0 0 6px"><input type="checkbox" id="relaxed" style="width:22px;height:22px;min-height:0;accent-color:var(--acc)"> Also trade “weaker proof” setups (grade C: made money in the past, but not clearly beyond luck)</label>
 
   <h3>Alerts on a locked phone</h3>
@@ -182,7 +183,8 @@ const CS={cst:'',sec:'',st:'',busy:false,stream:'',fail:false,tryAt:0};
 C.mk.forEach(m=>{const d=DEF.find(x=>x.id===m.id);if(d){if(m.cap==null)m.cap=d.cap;if(m.spr==null)m.spr=d.spr;if(d.unit&&(m.unit==='XAU'||m.unit==='XAG'))m.unit=d.unit}});
 if((C.ver||0)<3){const own=C.mk.filter(m=>!DEF.some(d=>d.id===m.id||d.sym===m.sym));C.mk=DEF.map(d=>Object.assign({},d)).concat(own);C.ver=3}
 if(!C.pfix)C.pfix={btc:1,eth:1};
-if(C.relaxed==null)C.relaxed=true; // also trade 'weaker proof' (grade C) setups
+if(C.relaxed==null)C.relaxed=true;
+if(C.join==null)C.join=true; // demo: also join a trend that is already running, at today's trailing stop // also trade 'weaker proof' (grade C) setups
 C.practice=false;
 if(!C.ntfy){const a='abcdefghijkmnpqrstuvwxyz23456789';let r='';const b=new Uint8Array(12);(crypto.getRandomValues?crypto.getRandomValues(b):b.forEach((_,i)=>b[i]=Math.random()*256));b.forEach(x=>r+=a[x%a.length]);C.ntfy='mysignals-'+r}
 save();
@@ -256,7 +258,7 @@ const spreadOf=m=>{const ci=viaCap(m)&&CI[m.cap];if(ci&&ci.bid>0&&ci.ask>ci.bid)
 const practice=()=>false; // Practice mode removed at the user's request: only tested grade A/B trades
 const fixedSize=m=>practice()&&C.pfix&&+C.pfix[m.id]>0?+C.pfix[m.id]:0; // practice only: fixed Capital.com size
 function tradable(s){const ev=s.ev;if(!ev||!ev.current||s.news)return null;const pr=practice();if(!ev.gate&&!pr&&!(C.relaxed&&ev.weak))return null;const c=ev.current,st=E.entryState(c,s.live);
- if(c.strat==='bo'&&(st==='late'||c.age>5)){if(!pr||st==='stopped')return null;const px=s.live??ev.last.c,stop=c.stopNow,r=Math.abs(px-stop);if(c.d*(px-stop)<=0||r<0.3*(c.atr||r))return null;
+ if(c.strat==='bo'&&(st==='late'||c.age>5)){if(!(pr||(C.join&&isDemo()&&capOn()))||st==='stopped')return null;const px=s.live??ev.last.c,stop=c.stopNow,r=Math.abs(px-stop);if(c.d*(px-stop)<=0||r<0.3*(c.atr||r))return null;
   return{c:Object.assign({},c,{e:px,sl:stop,r,t:ev.last.t,sigT:c.t,joined:true}),st:'join'}}
  return st==='active'||st==='late'?{c,st}:null}
 function plan(m,s){const T=tradable(s);if(!T)return null;const c=T.c,r=c.r,fx=fixedSize(m);let risk$=C.acct*(practice()?(C.prisk||5):C.risk)/100,units=risk$/r;if(fx){units=fx*((CI[m.cap]&&CI[m.cap].lot)||1);risk$=units*r}const lots=Math.floor(units/m.cs*100)/100;
@@ -375,7 +377,7 @@ function card(m){const s=ST[m.id]||{};
  const ev=s.ev,L=ev.last,cv=viaCap(m),off=effOff(m),f=x=>fp(x+off),px=s.live??L.c,ch=(px/L.prev-1)*100,cur=ev.current,st=cur?E.entryState(cur,s.live):'none',p=plan(m,s);
  let cls='wait',badge='NO TRADE',grade='',state='';
  if(p){cls=p.d>0?'buy':'sell';badge=p.d>0?'BUY':'SELL';grade=p.practice?`<span class="grade C">Practice · demo only</span>`:p.weak?`<span class="grade C">Grade C · weaker proof</span>`:`<span class="grade ${p.grade}">Grade ${p.grade}</span>`;
-  state=p.st==='join'?`<p class="state warn">Practice: join the running ${p.d>0?'BUY':'SELL'} trend now, with the stop at today's trailing level.</p>`:p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
+  state=p.st==='join'?`<p class="state warn">Demo: join the running ${p.d>0?'BUY':'SELL'} trend now, with the stop at today's trailing level.</p>`:p.st==='active'?`<p class="state go">Enter now · ${p.strat==='bo'?(p.age?`breakout ${p.age} day${p.age>1?'s':''} ago, price still near the entry`:'breakout on the daily candle that just closed'):`signal from the ${C.tf} candle that closed ${hm(cur.t+tfMs(C.tf))}`}</p>`:`<p class="state warn">Price already moved away. Don't chase — use a limit order at ${f(p.e)} or skip.</p>`}
  else if(cur&&!ev.gate&&!(C.relaxed&&ev.weak)&&!s.news&&(st==='active'||st==='late')&&!(cur.strat==='bo'&&cur.age>2)){cls='skip';badge=(cur.d>0?'BUY':'SELL')+' setup';grade=`<span class="grade C">Grade C · skip</span>`;state=`<p class="state warn">The chart shows a setup, but it hasn't been reliable on this market. Skip it.</p>`}
  else if(cur&&cur.strat==='bo'&&st!=='stopped'){const dt=new Date(cur.t+tfMs(C.tf)).toLocaleDateString(undefined,{day:'numeric',month:'short'});state=`<p class="state no">${cur.d>0?'BUY':'SELL'} breakout running since ${dt} (entry ${fp(cur.e+off)}). Too late to join — wait for the next one.${ev.gate?` If you're in it: trailing stop now <b>${fp(cur.stopNow+off)}</b>.`:''}</p>`}
  else if(cur&&cur.strat==='bo'&&st==='stopped'){state=`<p class="state no">The last breakout trade has ended. Waiting for the next one.</p>`}
@@ -618,6 +620,7 @@ async function copyTxt(b,txt,label){try{await navigator.clipboard.writeText(txt)
 $('#grid').addEventListener('click',e=>{const b=e.target.closest('[data-copy]');if(!b)return;const m=C.mk.find(x=>x.id===b.dataset.copy),s=ST[m.id],p=plan(m,s);if(!p)return;
  const o=effOff(m),f=x=>fp(x+o);copyTxt(b,`${p.d>0?'BUY':'SELL'} ${m.sym}  ${Math.max(p.lots,0.01).toFixed(2)} lots\nEntry: ${f(p.e)}\nStop-loss: ${f(p.sl)}\n${tpText(p,f)}`,'Copy for Exness')});
 [['#acct','acct'],['#risk','risk']].forEach(([id,k])=>{$(id).value=C[k];$(id).addEventListener('change',()=>{C[k]=+$(id).value||C[k];save();render()})});
+$('#join').checked=!!C.join;$('#join').addEventListener('change',()=>{C.join=$('#join').checked;save();render();for(const m of C.mk){const q=ST[m.id];if(q)checkFire(m,q)}});
 $('#relaxed').checked=!!C.relaxed;$('#relaxed').addEventListener('change',()=>{C.relaxed=$('#relaxed').checked;save();render();for(const m of C.mk){const q=ST[m.id];if(q)checkFire(m,q)}});
 $('#tdkey').value=C.key;$('#tdkey').addEventListener('change',()=>{const had=!!C.key;C.key=$('#tdkey').value.trim();if(had!==!!C.key)C.mk.forEach(m=>{if(m.src==='td'&&m.alt)m.off=0});tdBlock=0;tdMsg='';save();for(const k in ST)delete ST[k];connectWS();render();cycle(true)});
 $('#mlist').addEventListener('click',e=>{const b=e.target.closest('[data-del]');if(!b)return;C.mk=C.mk.filter(m=>m.id!==b.dataset.del);save();connectWS();connectCapWS();render()});

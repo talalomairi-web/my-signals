@@ -41,6 +41,7 @@ jobs:
           EXN_ACCOUNT_KIND: demo
           EXN_TRADE: ${{ vars.EXN_TRADE || 'on' }}
           RELAXED: ${{ vars.RELAXED || 'on' }}
+          JOIN: ${{ vars.JOIN || 'on' }}
           TIMEFRAME: ${{ inputs.timeframe || '4h' }}
           TIMEFRAMES: '4h,1d'
           FULL: ${{ inputs.timeframe }}

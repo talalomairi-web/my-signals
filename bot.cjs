@@ -15,7 +15,8 @@ const CAPBASE = CAPENV === 'live' ? 'https://api-capital.backend-capital.com' : 
 const useCap = !!(env.CAP_KEY && env.CAP_ID && env.CAP_PW);
 const STATE = 'bot-state.json';
 const FULLTEST = !!env.FULL;
-const RELAXED = String(env.RELAXED || 'on').toLowerCase() !== 'off'; // also trade / alert 'weaker proof' (grade C) setups // manual test run: evaluate every market, send nothing
+const RELAXED = String(env.RELAXED || 'on').toLowerCase() !== 'off';
+const JOIN = String(env.JOIN || 'on').toLowerCase() !== 'off'; // demo: also join a daily trend that is already running, at today's trailing stop // also trade / alert 'weaker proof' (grade C) setups // manual test run: evaluate every market, send nothing
 let S = {}; try { S = JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch (e) { }
 S.sent = S.sent || {}; S.bo = S.bo || {};
 S.exn = S.exn || {}; S.exn.trades = S.exn.trades || []; S.exn.done = S.exn.done || {}; S.exn.cond = S.exn.cond || {}; S.exn.warned = S.exn.warned || {}; S.seen = S.seen || {}; S.fail = S.fail || {}; S.warned = S.warned || {};
@@ -185,7 +186,9 @@ async function exManage(m, tf, ev, R) {
       if (FULLTEST) continue;
       await exManage(m, tf, ev, R);
       const ok2 = ev.gate || (RELAXED && ev.weak);
-      if (c && ok2 && !news && c.age <= 2 && E.entryState(c, last) === 'active') { try { await exEnter(m, tf, c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
+      const est = c ? E.entryState(c, last) : 'none', fresh = c && c.age <= 2 && est === 'active';
+      const cj = !fresh && JOIN && c && bo && est !== 'stopped' && c.d * (last - c.stopNow) > 0 && Math.abs(last - c.stopNow) >= 0.3 * (c.atr || 0) ? Object.assign({}, c, { e: last, joined: true }) : null;
+      if ((fresh || cj) && ok2 && !news) { try { await exEnter(m, tf, cj || c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
       // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
       const held = S.bo[sk];
       if (bo && held) {
