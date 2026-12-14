@@ -115,7 +115,7 @@ async function exInit() {
 }
 async function exEnter(m, tf, c, ev, bo) {
   if (!X || EXN_MODE !== 'on') return;
-  const key = m.id + ':' + tf + ':' + c.t; if (S.exn.done[key]) return;
+  const key = m.id + ':' + tf + ':' + c.t; if (S.exn.done[key] && Date.now() - S.exn.done[key] < 12 * 36e5) return;
   const open = S.exn.trades.filter(t => t.open);
   if (open.some(t => t.mid === m.id)) return;
   if (open.length >= EXN_LIM.maxOpen) { console.log(`Exness: skip ${m.name}, ${EXN_LIM.maxOpen} trades already open`); return; }
@@ -164,6 +164,7 @@ async function exManage(m, tf, ev, R) {
 
 /* ---------- Capital.com DEMO auto-trading from this server (no phone needed) ---------- */
 const CAP_TRADE = useCap && CAPENV === 'demo' && CAPBASE.includes('demo-api') && String(env.CAP_TRADE || 'on').toLowerCase() === 'on';
+if (env.FORCE) { for (const k in (S.cap && S.cap.done) || {}) S.cap.done[k] = 0; }
 const CAP_RISK = Math.min(Math.max(+env.CAP_RISK || 10, 0.1), 10);
 S.cap = S.cap || { trades: [], done: {}, warned: {} };
 let CEQ = 0, CPOS = [];
@@ -224,8 +225,9 @@ async function capTopUp() {
 }
 async function capEnter(m, tf, c, ev, bo) {
   if (!CAP_TRADE || !CEQ || !m.cap) return;
-  const key = m.id + ':' + tf + ':' + c.t; if (S.cap.done[key]) return;
-  if (CPOS.some(x => x.market && x.market.epic === m.cap)) { S.cap.done[key] = Date.now(); return; }
+  const key = m.id + ':' + tf + ':' + c.t;
+  if (CPOS.some(x => x.market && x.market.epic === m.cap)) return; // already holding this market
+  if (S.cap.done[key] && Date.now() - S.cap.done[key] < 12 * 36e5) return; // re-enter a running trend at most every 12 hours after a trade closed
   const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
   const d = c.d, px = d > 0 ? +sn.offer : +sn.bid, stop = bo ? c.stopNow : c.sl, dist = Math.abs(px - stop);
   if (!px || d * (px - stop) <= 0) { console.log(`Capital.com: ${m.name} price already past the stop`); return; }
