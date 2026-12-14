@@ -164,7 +164,7 @@ async function exManage(m, tf, ev, R) {
 
 /* ---------- Capital.com DEMO auto-trading from this server (no phone needed) ---------- */
 const CAP_TRADE = useCap && CAPENV === 'demo' && CAPBASE.includes('demo-api') && String(env.CAP_TRADE || 'on').toLowerCase() === 'on';
-const CAP_RISK = Math.min(Math.max(+env.CAP_RISK || 5, 0.1), 10);
+const CAP_RISK = Math.min(Math.max(+env.CAP_RISK || 10, 0.1), 10);
 S.cap = S.cap || { trades: [], done: {}, warned: {} };
 let CEQ = 0, CPOS = [];
 async function cj(method, path, body) {
@@ -186,7 +186,41 @@ async function capInitT() {
     const ids = new Set(CPOS.map(x => x.position.dealId));
     for (const t of S.cap.trades.filter(t => t.open)) if (!ids.has(t.id)) { t.open = false; await ntfy(`Capital.com demo: ${t.name} closed`, `Closed by its stop. Demo equity now ${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); }
     console.log(`Capital.com demo trading: equity ${CEQ.toFixed(2)}, open positions ${CPOS.length}, risk ${CAP_RISK}% per trade`);
+    if (String(env.CAP_MAXLEV || 'on').toLowerCase() === 'on') await capMaxLeverage();
+    await capTopUp();
   } catch (e) { console.log('Capital.com trading init failed: ' + e.message); CEQ = 0; }
+}
+// demo: use the highest leverage Capital.com allows for each asset type, so bigger positions fit the margin
+async function capMaxLeverage() {
+  try {
+    const pr = await cj('GET', '/api/v1/accounts/preferences'), L = pr.leverages || {}, want = {}, changed = [];
+    for (const k in L) { const av = (L[k].available || []).map(Number).filter(x => x > 0); if (!av.length) continue; const mx = Math.max(...av); if (+L[k].current !== mx) { want[k] = mx; changed.push(`${k.toLowerCase()} ${L[k].current}→${mx}`); } }
+    if (!changed.length) { console.log('Capital.com leverage already at maximum: ' + Object.entries(L).map(([k, v]) => k.toLowerCase() + ' ' + v.current).join(', ')); return; }
+    await cj('PUT', '/api/v1/accounts/preferences', { leverages: want });
+    console.log('Capital.com leverage changed: ' + changed.join(', '));
+    await ntfy('Capital.com demo: leverage raised', 'Set to the highest allowed: ' + changed.join(', ') + '.', { priority: 3 });
+  } catch (e) { console.log('Capital.com leverage change failed: ' + e.message); }
+}
+// demo: bring open trades up to the current risk % by adding to them (same direction, same stop)
+async function capTopUp() {
+  const risk$ = CEQ * CAP_RISK / 100;
+  for (const t of S.cap.trades.filter(t => t.open && !t.topUp && (t.riskPct || 0) < CAP_RISK)) {
+    try {
+      const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(t.epic)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+      const px = t.d > 0 ? +sn.offer : +sn.bid, dist = Math.abs(px - t.sl); if (!px || t.d * (px - t.sl) <= 0) continue;
+      const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+      const have = CPOS.filter(x => x.market && x.market.epic === t.epic).reduce((a, x) => a + (+x.position.size || 0), 0);
+      let add = Math.floor((risk$ / dist / ls - have) / inc + 1e-9) * inc; add = +add.toFixed(8);
+      t.riskPct = CAP_RISK;
+      if (add < mn) { console.log(`Capital.com: ${t.name} already at about ${CAP_RISK}% risk`); continue; }
+      const j = await cj('POST', '/api/v1/positions', { epic: t.epic, direction: t.d > 0 ? 'BUY' : 'SELL', size: add, guaranteedStop: false, stopLevel: t.sl });
+      const id = await capConfirm(j.dealReference);
+      S.cap.trades.unshift(Object.assign({}, t, { id, t: Date.now(), riskPct: CAP_RISK, topUp: true }));
+      CPOS.push({ market: { epic: t.epic }, position: { dealId: id, size: add } });
+      console.log(`Capital.com: added ${add} to ${t.name} (now about ${CAP_RISK}% risk)`);
+      await ntfy(`Capital.com demo: ${t.name} size increased`, `Added ${add} (${t.d > 0 ? 'BUY' : 'SELL'}) with the same stop ${t.sl}. Total risk now about $${risk$.toFixed(2)} (${CAP_RISK}%).`, { priority: 3 });
+    } catch (e) { console.log(`Capital.com top-up ${t.name} failed: ${e.message}`); await ntfy(`Capital.com demo: could not enlarge ${t.name}`, e.message, { priority: 2 }); }
+  }
 }
 async function capEnter(m, tf, c, ev, bo) {
   if (!CAP_TRADE || !CEQ || !m.cap) return;
@@ -202,7 +236,7 @@ async function capEnter(m, tf, c, ev, bo) {
   const body = { epic: m.cap, direction: d > 0 ? 'BUY' : 'SELL', size: z, guaranteedStop: false, stopLevel: R5(stop) };
   if (!bo && c.tp2 != null) body.profitLevel = R5(px + d * Math.abs(c.tp2 - c.e));
   const j = await cj('POST', '/api/v1/positions', body); const id = await capConfirm(j.dealReference);
-  S.cap.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, tf, sigT: c.t, d, sl: R5(stop), bo, dg, open: true, t: Date.now() }); S.cap.trades = S.cap.trades.slice(0, 60);
+  S.cap.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, tf, sigT: c.t, d, sl: R5(stop), bo, dg, open: true, t: Date.now(), riskPct: CAP_RISK }); S.cap.trades = S.cap.trades.slice(0, 60);
   S.cap.done[key] = Date.now(); CPOS.push({ market: { epic: m.cap }, position: { dealId: id } });
   console.log(`Capital.com: opened ${body.direction} ${m.name} ${z}`);
   await ntfy(`Capital.com demo: ${body.direction} ${m.name} opened`, `Size ${z} at about ${R5(px)} · stop ${R5(stop)}${body.profitLevel ? ' · target ' + body.profitLevel : ' · trailing stop'} · risk about $${risk$.toFixed(2)} (${CAP_RISK}%).`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
