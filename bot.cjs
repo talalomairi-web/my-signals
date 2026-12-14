@@ -162,18 +162,76 @@ async function exManage(m, tf, ev, R) {
   }
 }
 
+/* ---------- Capital.com DEMO auto-trading from this server (no phone needed) ---------- */
+const CAP_TRADE = useCap && CAPENV === 'demo' && CAPBASE.includes('demo-api') && String(env.CAP_TRADE || 'on').toLowerCase() === 'on';
+const CAP_RISK = Math.min(Math.max(+env.CAP_RISK || 5, 0.1), 10);
+S.cap = S.cap || { trades: [], done: {}, warned: {} };
+let CEQ = 0, CPOS = [];
+async function cj(method, path, body) {
+  await sleep(200);
+  const r = await fetch(CAPBASE + path, { method, headers: { CST, 'X-SECURITY-TOKEN': SEC, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const t = await r.text(); let j = {}; try { j = t ? JSON.parse(t) : {}; } catch (e) { }
+  if (!r.ok) throw Error(`Capital.com ${r.status} ${j.errorCode || t.slice(0, 120)}`); return j;
+}
+async function capConfirm(ref) {
+  for (let k = 0; k < 8; k++) { await sleep(k ? 700 : 300); try { const c = await cj('GET', '/api/v1/confirms/' + encodeURIComponent(ref)); if (c.dealStatus) { if (c.dealStatus !== 'ACCEPTED') throw Error('Rejected: ' + (c.reason || c.status)); const ad = (c.affectedDeals || []).find(x => /OPEN/i.test(x.status || '')) || (c.affectedDeals || [])[0]; return ad && ad.dealId || c.dealId; } } catch (e) { if (/Rejected/.test(e.message)) throw e; } }
+  throw Error('Capital.com did not confirm the order');
+}
+async function capInitT() {
+  if (!CAP_TRADE || FULLTEST || !CST) return;
+  try {
+    const a = await cj('GET', '/api/v1/accounts'); const acc = (a.accounts || []).find(x => x.preferred) || (a.accounts || [])[0]; const b = (acc && acc.balance) || {};
+    CEQ = (+b.balance || 0) + (+b.profitLoss || 0);
+    CPOS = (await cj('GET', '/api/v1/positions')).positions || [];
+    const ids = new Set(CPOS.map(x => x.position.dealId));
+    for (const t of S.cap.trades.filter(t => t.open)) if (!ids.has(t.id)) { t.open = false; await ntfy(`Capital.com demo: ${t.name} closed`, `Closed by its stop. Demo equity now ${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); }
+    console.log(`Capital.com demo trading: equity ${CEQ.toFixed(2)}, open positions ${CPOS.length}, risk ${CAP_RISK}% per trade`);
+  } catch (e) { console.log('Capital.com trading init failed: ' + e.message); CEQ = 0; }
+}
+async function capEnter(m, tf, c, ev, bo) {
+  if (!CAP_TRADE || !CEQ || !m.cap) return;
+  const key = m.id + ':' + tf + ':' + c.t; if (S.cap.done[key]) return;
+  if (CPOS.some(x => x.market && x.market.epic === m.cap)) { S.cap.done[key] = Date.now(); return; }
+  const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+  const d = c.d, px = d > 0 ? +sn.offer : +sn.bid, stop = bo ? c.stopNow : c.sl, dist = Math.abs(px - stop);
+  if (!px || d * (px - stop) <= 0) { console.log(`Capital.com: ${m.name} price already past the stop`); return; }
+  const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+  const risk$ = CEQ * CAP_RISK / 100; let z = Math.floor(risk$ / dist / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+  if (z < mn) { S.cap.done[key] = Date.now(); console.log(`Capital.com: ${m.name} skipped, smallest size ${mn} risks $${(mn * ls * dist).toFixed(2)} > $${risk$.toFixed(2)}`); await ntfy(`Capital.com demo: ${m.name} skipped`, `The smallest size (${mn}) would risk $${(mn * ls * dist).toFixed(2)}, more than ${CAP_RISK}% of the demo ($${risk$.toFixed(2)}).`, { priority: 2 }); return; }
+  const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, R5 = x => +(+x).toFixed(dg);
+  const body = { epic: m.cap, direction: d > 0 ? 'BUY' : 'SELL', size: z, guaranteedStop: false, stopLevel: R5(stop) };
+  if (!bo && c.tp2 != null) body.profitLevel = R5(px + d * Math.abs(c.tp2 - c.e));
+  const j = await cj('POST', '/api/v1/positions', body); const id = await capConfirm(j.dealReference);
+  S.cap.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, tf, sigT: c.t, d, sl: R5(stop), bo, dg, open: true, t: Date.now() }); S.cap.trades = S.cap.trades.slice(0, 60);
+  S.cap.done[key] = Date.now(); CPOS.push({ market: { epic: m.cap }, position: { dealId: id } });
+  console.log(`Capital.com: opened ${body.direction} ${m.name} ${z}`);
+  await ntfy(`Capital.com demo: ${body.direction} ${m.name} opened`, `Size ${z} at about ${R5(px)} · stop ${R5(stop)}${body.profitLevel ? ' · target ' + body.profitLevel : ' · trailing stop'} · risk about $${risk$.toFixed(2)} (${CAP_RISK}%).`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+}
+async function capManage(m, tf, ev) {
+  if (!CAP_TRADE || !CEQ) return;
+  for (const t of S.cap.trades.filter(t => t.open && t.mid === m.id && t.tf === tf && t.bo)) {
+    try {
+      const cur = ev.current;
+      if (!cur || cur.t !== t.sigT) { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; await ntfy(`Capital.com demo: closed ${t.name}`, 'The exit rule fired (the trend ended).', { priority: 4 }); continue; }
+      const ns = +cur.stopNow.toFixed(t.dg);
+      if (t.d * (ns - t.sl) > 0) { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: ns }); t.sl = ns; await ntfy(`Capital.com demo: ${t.name} stop moved`, `New stop ${ns}.`, { priority: 2 }); }
+    } catch (e) { console.log(`Capital.com manage ${t.name} failed: ${e.message}`); }
+  }
+}
+
 /* ---------- main ---------- */
 (async () => {
   S.started = S.started || Date.now();
   const markets = E.DEF, ok = [], bad = [];
   await exInit();
   if (useCap) { try { await capLogin(); } catch (e) { bad.push('Capital.com login: ' + e.message); } }
+  await capInitT();
   for (const tf of TFS) for (const m of markets) {
     const ms = E.TFMS[tf], HTF = E.HI[tf], sk = m.id + ':' + tf, bo = E.strategyFor(tf) === 'breakout';
     try {
       // cheap check first: has a new candle closed since the last run?
       const probe = (await series(m, tf, 3)).R, lastT = probe.length ? probe[probe.length - 1].t : 0;
-      if (S.seen[sk] === lastT && !env.FULL) { if (!ok.includes(m.name)) ok.push(m.name); S.fail[m.id] = 0; continue; }
+      if (S.seen[sk] === lastT && !env.FULL && !env.FORCE) { if (!ok.includes(m.name)) ok.push(m.name); S.fail[m.id] = 0; continue; }
       const { R, via } = await series(m, tf, 3000);
       if (R.length < 200) throw Error('only ' + R.length + ' candles');
       if (FULLTEST && env.STRATEGY === 'daily') { const v = E.evaluateDaily(R, { spread: m.spr || 5e-4 }); for (const k in v.all) { const a = v.all[k]; console.log(`  ${m.name} DAILY ${k}: ${a.n} trades, win ${Math.round(a.win * 100)}%, ${fR(a.exp)} each, t ${a.t.toFixed(2)}, recent ${a.oosN} ${fR(a.oos)}, maxDD ${a.dd.toFixed(1)}R`); } console.log(`  ${m.name} CHOSEN ${v.sid} gate ${v.gate} grade ${v.grade}`); continue; }
@@ -185,10 +243,12 @@ async function exManage(m, tf, ev, R) {
       console.log(`${m.name} ${tf} ${bo ? (ev.sid || 'daily') : 'pullback'}${news ? ' [' + news.n + ']' : ''}: ${R.length} candles via ${via}; test ${ev.stats.n} trades ${fR(ev.stats.exp)} t ${(ev.tscore || 0).toFixed(2)} grade ${ev.gate ? ev.grade : ev.weak ? 'C-weak' : 'C'}; ${c ? (c.d > 0 ? 'BUY' : 'SELL') + ' age ' + c.age : 'no setup'}`);
       if (FULLTEST) continue;
       await exManage(m, tf, ev, R);
+      await capManage(m, tf, ev);
       const ok2 = ev.gate || (RELAXED && ev.weak);
       const est = c ? E.entryState(c, last) : 'none', fresh = c && c.age <= 2 && est === 'active';
-      const cj = !fresh && JOIN && c && bo && est !== 'stopped' && c.d * (last - c.stopNow) > 0 && Math.abs(last - c.stopNow) >= 0.3 * (c.atr || 0) ? Object.assign({}, c, { e: last, joined: true }) : null;
-      if ((fresh || cj) && ok2 && !news) { try { await exEnter(m, tf, cj || c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
+      const cjn = !fresh && JOIN && c && bo && est !== 'stopped' && c.d * (last - c.stopNow) > 0 && Math.abs(last - c.stopNow) >= 0.3 * (c.atr || 0) ? Object.assign({}, c, { e: last, joined: true }) : null;
+      if ((fresh || cjn) && ok2 && !news) { try { await capEnter(m, tf, cjn || c, ev, bo); } catch (e) { console.log(`Capital.com order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; } }
+      if ((fresh || cjn) && ok2 && !news) { try { await exEnter(m, tf, cjn || c, ev, bo); } catch (e) { console.log(`Exness order for ${m.name} failed: ${e.message}`); delete S.seen[sk]; await exWarn('order:' + m.id, `Exness: ${m.name} order failed`, e.message + ' - will retry in 5 minutes.'); } }
       // breakout trades we alerted: tell the user when to move the stop, and when the trade is over
       const held = S.bo[sk];
       if (bo && held) {
