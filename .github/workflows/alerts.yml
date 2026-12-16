@@ -51,6 +51,7 @@ jobs:
           PRO_TRADE: ${{ vars.PRO_TRADE || 'on' }}
           PRO_RISK: ${{ vars.PRO_RISK || '1' }}
           PRO_HEAT: '4'
+          PRO_TP: ${{ vars.PRO_TP || '6' }}
           ACT_TF: 1h
           ACT_RISK: '10'
           CAP_RISK: '10'

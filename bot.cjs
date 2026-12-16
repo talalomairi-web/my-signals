@@ -340,6 +340,7 @@ async function actRun() {
 /* ---------- PRO engine: proven daily trend system, breakout stop orders waiting at Capital.com ---------- */
 const PRO_ON = CAP_DEMO && String(env.PRO_TRADE || 'on').toLowerCase() === 'on';
 const PRO_RISK = Math.min(Math.max(+env.PRO_RISK || 1, 0.1), 10), PRO_HEAT = Math.max(+env.PRO_HEAT || 4, PRO_RISK);
+const PRO_TP = Math.max(+(env.PRO_TP ?? 6) || 0, 0); // take-profit in R on every trade (6R tested best); the stop still trails
 const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
 S.pro = S.pro || {}; S.pro.orders = S.pro.orders || {}; S.pro.trades = S.pro.trades || []; S.pro.log = S.pro.log || [];
 function plog(x) { console.log('PRO ' + x); S.pro.log.unshift({ t: Date.now(), m: x }); S.pro.log = S.pro.log.slice(0, 100); }
@@ -357,7 +358,7 @@ async function proRun() {
   for (const m of E.DEF.filter(m => m.cap)) {
     try {
       const R = await capital(m.cap, '1d', 3000); if (R.length < 260) continue;
-      const ev = E.evaluateDaily(R, { spread: m.spr || 5e-4, intra: true });
+      const ev = E.evaluateDaily(R, { spread: m.spr || 5e-4, intra: true, tpR: PRO_TP || undefined });
       plan.push({ m, R, ev });
     } catch (e) { plog(`${m.name}: ${e.message}`); }
   }
@@ -372,19 +373,21 @@ async function proRun() {
       const id = x.position.dealId, d = x.position.direction === 'BUY' ? 1 : -1;
       let t = S.pro.trades.find(t => t.id === id);
       if (!t && mine.size) { // one of our waiting orders filled
-        t = { id, mid: m.id, name: m.name, epic: m.cap, d, sid: ev.sid, open: true, t: Date.now(), e: +x.position.level, sl: +x.position.stopLevel, size: +x.position.size };
+        t = { id, mid: m.id, name: m.name, epic: m.cap, d, sid: ev.sid, open: true, t: Date.now(), e: +x.position.level, sl: +x.position.stopLevel, tp: x.position.profitLevel != null ? +x.position.profitLevel : null, size: +x.position.size };
         S.pro.trades.unshift(t); S.pro.trades = S.pro.trades.slice(0, 200);
         plog(`${m.name} ${d > 0 ? 'BUY' : 'SELL'} filled at ${x.position.level}`);
-        await ntfy(`Pro: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} - breakout filled`, `${x.position.size} at ${x.position.level}, stop ${x.position.stopLevel}. Strategy: ${E.DAILY[ev.sid] ? E.DAILY[ev.sid].name : ev.sid}. No fixed target - the stop trails the trend. Risk ${PRO_RISK}%.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+        await ntfy(`Pro: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} - breakout filled`, `${x.position.size} at ${x.position.level}, stop ${x.position.stopLevel}, take-profit ${x.position.profitLevel ?? '-'}. Strategy: ${E.DAILY[ev.sid] ? E.DAILY[ev.sid].name : ev.sid}. The stop also trails the trend. Risk ${PRO_RISK}%.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
       }
       if (!t) continue;
       addHeat(m, riskOf(m));
+      if (PRO_TP && x.position.profitLevel == null && t.e && t.sl) { const r0 = Math.abs(t.e - t.sl), tp = +(t.e + t.d * PRO_TP * r0).toFixed(8); try { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: +x.position.stopLevel, profitLevel: tp }); t.tp = tp; plog(`${m.name}: take-profit added at ${tp}`); } catch (e) { plog(`${m.name}: could not add take-profit - ${e.message}`); } }
       const tr = E.dailyTrail(R, t.sid, t.d, t.t, t.sl);
       const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5;
       const ns = +tr.stop.toFixed(dg), px = t.d > 0 ? +sn.bid : +sn.offer;
       if (t.d * (ns - t.sl) > 0) {
         if (px && t.d * (px - ns) <= 0) { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; plog(`${m.name}: price passed the new stop - closed`); await ntfy(`Pro: ${m.name} closed`, 'Price is past the trailing stop.', { priority: 4 }); continue; }
-        await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: ns }); plog(`${m.name}: stop moved ${t.sl} -> ${ns} (${tr.rule})`);
+        const tpNow = x.position.profitLevel != null ? +x.position.profitLevel : t.tp; const body = { guaranteedStop: false, stopLevel: ns }; if (tpNow != null) body.profitLevel = tpNow;
+        await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), body); plog(`${m.name}: stop moved ${t.sl} -> ${ns} (${tr.rule})`);
         await ntfy(`Pro: ${m.name} stop moved`, `New stop ${ns} (${tr.rule}).`, { priority: 2 }); t.sl = ns;
       }
     }
@@ -414,15 +417,15 @@ async function proRun() {
       if (d * (level - px) <= 0) continue; // price already beyond the breakout: no chasing
       let z = Math.floor(CEQ * r / 100 / q.r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
       if (z < mn) { plog(`${m.name}: smallest size risks more than ${r}% - skipped`); continue; }
-      want.push({ d, level, sl: P(q.sl + d * tick), z });
+      want.push({ d, level, sl: P(q.sl + d * tick), tp: PRO_TP ? P(q.level + d * tick + d * PRO_TP * q.r) : null, z });
     }
     // keep orders that are already right, replace the rest
     const keep = [];
-    for (const x of mine) { const w = x.workingOrderData, d = w.direction === 'BUY' ? 1 : -1, k = want.find(q => q.d === d && Math.abs(q.level - +w.orderLevel) <= Math.pow(10, -dg) * 2 && Math.abs(q.z - +w.orderSize) < 1e-9);
+    for (const x of mine) { const w = x.workingOrderData, d = w.direction === 'BUY' ? 1 : -1, k = want.find(q => q.d === d && Math.abs(q.level - +w.orderLevel) <= Math.pow(10, -dg) * 2 && Math.abs(q.z - +w.orderSize) < 1e-9 && (!q.tp || !!w.profitDistance));
       if (k) { keep.push(w.dealId); want.splice(want.indexOf(k), 1); } else { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(w.dealId)); } catch (e) { } } }
     for (const q of want) {
-      const body = { epic: m.cap, direction: q.d > 0 ? 'BUY' : 'SELL', size: q.z, level: q.level, type: 'STOP', guaranteedStop: false, stopLevel: q.sl, goodTillDate: isoUTC(Date.now() + 3 * 864e5) };
-      try { const j = await cj('POST', '/api/v1/workingorders', body); keep.push(await capConfirm(j.dealReference)); plog(`${m.name}: ${body.direction} STOP ${q.z} @ ${q.level}, stop ${q.sl}`); }
+      const body = { epic: m.cap, direction: q.d > 0 ? 'BUY' : 'SELL', size: q.z, level: q.level, type: 'STOP', guaranteedStop: false, stopLevel: q.sl, ...(q.tp ? { profitLevel: q.tp } : {}), goodTillDate: isoUTC(Date.now() + 3 * 864e5) };
+      try { const j = await cj('POST', '/api/v1/workingorders', body); keep.push(await capConfirm(j.dealReference)); plog(`${m.name}: ${body.direction} STOP ${q.z} @ ${q.level}, stop ${q.sl}, take-profit ${q.tp ?? '-'}`); }
       catch (e) { plog(`${m.name}: order refused - ${e.message}`); }
     }
     S.pro.orders[m.cap] = keep;
