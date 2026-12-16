@@ -417,7 +417,7 @@ async function proRun() {
       if (d * (level - px) <= 0) continue; // price already beyond the breakout: no chasing
       let z = Math.floor(CEQ * r / 100 / q.r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
       if (z < mn) { plog(`${m.name}: smallest size risks more than ${r}% - skipped`); continue; }
-      want.push({ d, level, sl: P(q.sl + d * tick), tp: PRO_TP ? P(q.level + d * tick + d * PRO_TP * q.r) : null, z });
+      want.push({ d, level, sl: P(q.sl + d * tick), tp: PRO_TP ? P(d > 0 ? q.level + tick + PRO_TP * q.r : Math.max(q.level - tick - PRO_TP * q.r, (q.level - tick) * 0.5)) : null, z });
     }
     // keep orders that are already right, replace the rest
     const keep = [];
