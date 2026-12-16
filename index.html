@@ -567,7 +567,7 @@ function cockpitHtml(){
  if(isDemo()&&(CK.pos.length||CK.wo.length)){const ca=Date.now()-CK.closeArm<5000,cc=Date.now()-CK.cancelArm<5000;
   h+=`<div class="row">${CK.pos.length?`<button type="button" id="ckClose" style="${ca?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${CK.working==='close'?'Closing…':ca?'Tap again to close all':'Close all trades'}</button>`:''}${CK.wo.length?`<button type="button" id="ckCancel" style="${cc?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${CK.working==='cancel'?'Cancelling…':cc?'Tap again to cancel all':'Cancel all orders'}</button>`:''}</div>`}
  if(CK.msg)h+=`<p class="small" style="margin:8px 0 0">${esc(CK.msg)}</p>`;
- h+=`<p class="small mute" style="margin:10px 0 0">Your GitHub engine places these orders on the 1h chart at ${'10'}% risk each and checks a few times a day; Capital.com fills orders and closes trades at their stop or target in between. To pause the engine: GitHub variable <code>ACT_TRADE</code> = <code>off</code>.</p>`;
+ h+=`<p class="small mute" style="margin:10px 0 0"><b>Pro engine:</b> daily trend breakouts, only on markets that passed the history test. Buy-stop and sell-stop orders wait at the breakout levels and fill by themselves; each trade risks 1%, at most 4% in total, and correlated markets (Bitcoin + Ethereum, gold + silver) share 2%. Stops trail the trend; no new orders before big news. To pause: GitHub variable <code>PRO_TRADE</code> = <code>off</code>.</p>`;
  return h}
 $('#now').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||(b.id!=='ckClose'&&b.id!=='ckCancel'))return;
  const k=b.id==='ckClose'?'closeArm':'cancelArm';if(Date.now()-CK[k]>5000){CK[k]=Date.now();renderNow();setTimeout(renderNow,5100);return}

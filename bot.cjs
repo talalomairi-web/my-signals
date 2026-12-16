@@ -257,7 +257,7 @@ async function capManage(m, tf, ev) {
 }
 
 /* ---------- ACTIVE engine: pending orders at Capital.com (demo), refreshed every run ---------- */
-const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'on').toLowerCase() === 'on';
+const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'off').toLowerCase() === 'on';
 const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 10, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
 S.act = S.act || {}; S.act.orders = S.act.orders || {}; S.act.trades = S.act.trades || []; S.act.pick = S.act.pick || {}; S.act.log = S.act.log || [];
 const isoUTC = t => new Date(t).toISOString().slice(0, 19);
@@ -337,6 +337,105 @@ async function actRun() {
   }
 }
 
+/* ---------- PRO engine: proven daily trend system, breakout stop orders waiting at Capital.com ---------- */
+const PRO_ON = CAP_DEMO && String(env.PRO_TRADE || 'on').toLowerCase() === 'on';
+const PRO_RISK = Math.min(Math.max(+env.PRO_RISK || 1, 0.1), 10), PRO_HEAT = Math.max(+env.PRO_HEAT || 4, PRO_RISK);
+const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
+S.pro = S.pro || {}; S.pro.orders = S.pro.orders || {}; S.pro.trades = S.pro.trades || []; S.pro.log = S.pro.log || [];
+function plog(x) { console.log('PRO ' + x); S.pro.log.unshift({ t: Date.now(), m: x }); S.pro.log = S.pro.log.slice(0, 100); }
+async function proRun() {
+  if (!PRO_ON || FULLTEST || !CST || !CEQ) return;
+  // switch the old active engine off: cancel its waiting orders once
+  if (!S.pro.cleaned) { for (const ep in S.act.orders || {}) for (const id of S.act.orders[ep] || []) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(id)); plog('cancelled old active order ' + id); } catch (e) { } } S.act.orders = {}; S.pro.cleaned = Date.now(); }
+  let wo = (await cj('GET', '/api/v1/workingorders')).workingOrders || [], pos = (await cj('GET', '/api/v1/positions')).positions || [];
+  const ids = new Set(pos.map(x => x.position.dealId));
+  for (const t of S.pro.trades.filter(t => t.open)) if (!ids.has(t.id)) {
+    t.open = false; t.closed = Date.now();
+    await ntfy(`Pro: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Closed at its stop. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); plog(`${t.name} closed`);
+  }
+  const plan = [];
+  for (const m of E.DEF.filter(m => m.cap)) {
+    try {
+      const R = await capital(m.cap, '1d', 3000); if (R.length < 260) continue;
+      const ev = E.evaluateDaily(R, { spread: m.spr || 5e-4, intra: true });
+      plan.push({ m, R, ev });
+    } catch (e) { plog(`${m.name}: ${e.message}`); }
+  }
+  const riskOf = m => PRO_RISK; let heat = 0; const groupHeat = {};
+  const addHeat = (m, r) => { heat += r; const g = GROUP[m.id]; if (g) groupHeat[g] = (groupHeat[g] || 0) + r; };
+  // 1. manage open trades first (they use budget)
+  for (const { m, R, ev } of plan) {
+    const held = pos.filter(x => x.market && x.market.epic === m.cap);
+    if (!held.length) continue;
+    const mine = new Set(S.pro.orders[m.cap] || []);
+    for (const x of held) {
+      const id = x.position.dealId, d = x.position.direction === 'BUY' ? 1 : -1;
+      let t = S.pro.trades.find(t => t.id === id);
+      if (!t && mine.size) { // one of our waiting orders filled
+        t = { id, mid: m.id, name: m.name, epic: m.cap, d, sid: ev.sid, open: true, t: Date.now(), e: +x.position.level, sl: +x.position.stopLevel, size: +x.position.size };
+        S.pro.trades.unshift(t); S.pro.trades = S.pro.trades.slice(0, 200);
+        plog(`${m.name} ${d > 0 ? 'BUY' : 'SELL'} filled at ${x.position.level}`);
+        await ntfy(`Pro: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} - breakout filled`, `${x.position.size} at ${x.position.level}, stop ${x.position.stopLevel}. Strategy: ${E.DAILY[ev.sid] ? E.DAILY[ev.sid].name : ev.sid}. No fixed target - the stop trails the trend. Risk ${PRO_RISK}%.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+      }
+      if (!t) continue;
+      addHeat(m, riskOf(m));
+      const tr = E.dailyTrail(R, t.sid, t.d, t.t, t.sl);
+      const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5;
+      const ns = +tr.stop.toFixed(dg), px = t.d > 0 ? +sn.bid : +sn.offer;
+      if (t.d * (ns - t.sl) > 0) {
+        if (px && t.d * (px - ns) <= 0) { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; plog(`${m.name}: price passed the new stop - closed`); await ntfy(`Pro: ${m.name} closed`, 'Price is past the trailing stop.', { priority: 4 }); continue; }
+        await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: ns }); plog(`${m.name}: stop moved ${t.sl} -> ${ns} (${tr.rule})`);
+        await ntfy(`Pro: ${m.name} stop moved`, `New stop ${ns} (${tr.rule}).`, { priority: 2 }); t.sl = ns;
+      }
+    }
+    // a position is open: the other waiting order must go
+    for (const x of wo.filter(w => mine.has(w.workingOrderData.dealId))) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
+    S.pro.orders[m.cap] = [];
+  }
+  // 2. waiting breakout orders on proven markets with no position, within the risk budget
+  for (const { m, R, ev } of plan) {
+    const held = pos.some(x => x.market && x.market.epic === m.cap); if (held) continue;
+    const mineIds = S.pro.orders[m.cap] || [], mine = wo.filter(w => mineIds.includes(w.workingOrderData.dealId));
+    const why = !ev.gate ? `not proven here (${ev.why || 'failed the history test'})` : E.newsBlock('1d', Date.now(), m.id) ? 'big news soon' : E.riskBlock('1d', Date.now(), m.id) ? E.riskBlock('1d', Date.now(), m.id).n : null;
+    const r = riskOf(m), g = GROUP[m.id];
+    const budget = !why && heat + r <= PRO_HEAT + 1e-9 && (!g || (groupHeat[g] || 0) + r <= GROUP_MAX + 1e-9);
+    if (why || !budget) {
+      for (const x of mine) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
+      S.pro.orders[m.cap] = []; plog(`${m.name}: no orders - ${why || 'risk budget full'}`); continue;
+    }
+    addHeat(m, r);
+    const o = E.dailyOrders(R, ev.sid); if (!o) continue;
+    const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+    const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+    const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, P = x => +(+x).toFixed(dg), bid = +sn.bid, ask = +sn.offer;
+    const want = [];
+    for (const [side, d] of [['buy', 1], ['sell', -1]]) {
+      const q = o[side], tick = Math.pow(10, -dg), level = P(q.level + d * tick), px = d > 0 ? ask : bid;
+      if (d * (level - px) <= 0) continue; // price already beyond the breakout: no chasing
+      let z = Math.floor(CEQ * r / 100 / q.r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+      if (z < mn) { plog(`${m.name}: smallest size risks more than ${r}% - skipped`); continue; }
+      want.push({ d, level, sl: P(q.sl + d * tick), z });
+    }
+    // keep orders that are already right, replace the rest
+    const keep = [];
+    for (const x of mine) { const w = x.workingOrderData, d = w.direction === 'BUY' ? 1 : -1, k = want.find(q => q.d === d && Math.abs(q.level - +w.orderLevel) <= Math.pow(10, -dg) * 2 && Math.abs(q.z - +w.orderSize) < 1e-9);
+      if (k) { keep.push(w.dealId); want.splice(want.indexOf(k), 1); } else { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(w.dealId)); } catch (e) { } } }
+    for (const q of want) {
+      const body = { epic: m.cap, direction: q.d > 0 ? 'BUY' : 'SELL', size: q.z, level: q.level, type: 'STOP', guaranteedStop: false, stopLevel: q.sl, goodTillDate: isoUTC(Date.now() + 3 * 864e5) };
+      try { const j = await cj('POST', '/api/v1/workingorders', body); keep.push(await capConfirm(j.dealReference)); plog(`${m.name}: ${body.direction} STOP ${q.z} @ ${q.level}, stop ${q.sl}`); }
+      catch (e) { plog(`${m.name}: order refused - ${e.message}`); }
+    }
+    S.pro.orders[m.cap] = keep;
+  }
+  plog(`risk in use: ${heat.toFixed(1)}% of ${PRO_HEAT}% (crypto ${(groupHeat.crypto || 0).toFixed(1)}%, metals ${(groupHeat.metals || 0).toFixed(1)}%)`);
+  const day = new Date().toISOString().slice(0, 10);
+  if (S.pro.reportDay !== day && new Date().getUTCHours() >= 4) {
+    const open = S.pro.trades.filter(t => t.open), closed = S.pro.trades.filter(t => t.closed && Date.now() - t.closed < 864e5).length;
+    if (S.pro.eqDay) await ntfy('My Signals daily report', `Demo equity $${CEQ.toFixed(2)} (${CEQ >= S.pro.eqDay ? '+' : ''}${(CEQ - S.pro.eqDay).toFixed(2)} in 24 h). Open: ${open.map(t => (t.d > 0 ? 'BUY ' : 'SELL ') + t.name).join(', ') || 'none'}. Closed in 24 h: ${closed}.`, { priority: 3, tags: ['bar_chart'] });
+    S.pro.reportDay = day; S.pro.eqDay = CEQ;
+  }
+}
+
 /* ---------- main ---------- */
 (async () => {
   S.started = S.started || Date.now();
@@ -392,6 +491,7 @@ async function actRun() {
     }
   }
   try { await actRun(); } catch (e) { console.log('Active engine failed: ' + e.message); }
+  try { await proRun(); } catch (e) { console.log('Pro engine failed: ' + e.message); }
   if (TOPIC && S.startedTopic !== TOPIC + ':v4' && !env.FULL) {
     S.startedTopic = TOPIC + ':v4';
     await ntfy('My Signals alert server is running', `Checking ${markets.length} markets every 5 minutes: 4h pullback, and on the 1 day chart the best of 4 classic strategies per market. News and holiday filters are on. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });

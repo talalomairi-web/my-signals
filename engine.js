@@ -444,6 +444,21 @@
     return { variant: v, name: ACTIVE[v], stats: S, oosStats: O, tscore: ts, perDay: S.n / Math.max(days, 1), days, orders: activeOrders(X, K, n - 1, v), last: { t: X.t[n - 1], c: X.c[n - 1], atr: X.at[n - 1] } };
   }
 
+  // PRO: orders to leave at the broker for a daily strategy, and the trailing stop of a live trade
+  function dailyOrders(R, sid) {
+    const P = DAILY[sid]; if (!P || P.kind === 'mr') return null;
+    const X = prep(R), K = dailyCtx(X), n = X.c.length, a = K.at20[n - 1]; if (a == null) return null;
+    let hi = -Infinity, lo = Infinity; for (let k = n - P.entry; k < n; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+    const r = P.stopAtr * a;
+    return { buy: { level: hi, sl: hi - r, r }, sell: { level: lo, sl: lo + r, r }, atr: a, last: X.c[n - 1], name: P.name };
+  }
+  function dailyTrail(R, sid, d, entryT, sl0) {
+    const P = DAILY[sid]; const X = prep(R), K = dailyCtx(X), n = X.c.length; if (!P) return { stop: sl0 };
+    let stop = sl0;
+    if (P.kind === 'bo') { const ch = chanLevel(X, n, d, P.exit); stop = d > 0 ? Math.max(sl0, ch) : Math.min(sl0, ch); }
+    else if (P.kind === 'ch') { let best = null; for (let j = 0; j < n; j++) if (X.t[j] >= entryT - 864e5) best = best == null ? X.c[j] : (d > 0 ? Math.max(best, X.c[j]) : Math.min(best, X.c[j])); if (best != null && K.at20[n - 1] != null) { const tr = best - d * P.chand * K.at20[n - 1]; stop = d > 0 ? Math.max(sl0, tr) : Math.min(sl0, tr); } }
+    return { stop, rule: P.kind === 'bo' ? `stop follows the ${P.exit}-day ${d > 0 ? 'low' : 'high'}` : `stop follows ${P.chand} x ATR behind the best close` };
+  }
   // which strategy each timeframe uses
   const strategyFor = tf => tf === '1d' ? 'breakout' : 'pullback';
   function evaluateFor(tf, R, H, opt) { return strategyFor(tf) === 'breakout' ? evaluateDaily(R, opt) : evaluate(R, H, opt); }
@@ -496,6 +511,6 @@
   }
 
 
-  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, riskBlock, evaluateActive, ACTIVE, evaluateDaily, DAILY, evaluateBreakout, BO, evaluateFor, strategyFor };
+  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, riskBlock, dailyOrders, dailyTrail, evaluateActive, ACTIVE, evaluateDaily, DAILY, evaluateBreakout, BO, evaluateFor, strategyFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine; else root.Engine = Engine;
 })(typeof self !== 'undefined' ? self : this);
