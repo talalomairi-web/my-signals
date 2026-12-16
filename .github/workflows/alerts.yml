@@ -46,7 +46,10 @@ jobs:
           EXN_TRADE: ${{ vars.EXN_TRADE || 'on' }}
           RELAXED: ${{ vars.RELAXED || 'on' }}
           JOIN: ${{ vars.JOIN || 'on' }}
-          CAP_TRADE: ${{ vars.CAP_TRADE || 'on' }}
+          CAP_TRADE: ${{ vars.CAP_TRADE || 'off' }}
+          ACT_TRADE: ${{ vars.ACT_TRADE || 'on' }}
+          ACT_TF: 1h
+          ACT_RISK: '10'
           CAP_RISK: '10'
           CAP_MAXLEV: 'on'
           TIMEFRAME: ${{ inputs.timeframe || '4h' }}

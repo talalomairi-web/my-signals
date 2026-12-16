@@ -163,7 +163,8 @@ async function exManage(m, tf, ev, R) {
 }
 
 /* ---------- Capital.com DEMO auto-trading from this server (no phone needed) ---------- */
-const CAP_TRADE = useCap && CAPENV === 'demo' && CAPBASE.includes('demo-api') && String(env.CAP_TRADE || 'on').toLowerCase() === 'on';
+const CAP_DEMO = useCap && CAPENV === 'demo' && CAPBASE.includes('demo-api');
+const CAP_TRADE = CAP_DEMO && String(env.CAP_TRADE || 'off').toLowerCase() === 'on'; // daily-trend entries (now off: the active engine trades)
 if (env.FORCE) { for (const k in (S.cap && S.cap.done) || {}) S.cap.done[k] = 0; }
 const CAP_RISK = Math.min(Math.max(+env.CAP_RISK || 10, 0.1), 10);
 S.cap = S.cap || { trades: [], done: {}, warned: {} };
@@ -179,7 +180,7 @@ async function capConfirm(ref) {
   throw Error('Capital.com did not confirm the order');
 }
 async function capInitT() {
-  if (!CAP_TRADE || FULLTEST || !CST) return;
+  if (!CAP_DEMO || FULLTEST || !CST) return;
   try {
     const a = await cj('GET', '/api/v1/accounts'); const acc = (a.accounts || []).find(x => x.preferred) || (a.accounts || [])[0]; const b = (acc && acc.balance) || {};
     CEQ = (+b.balance || 0) + (+b.profitLoss || 0);
@@ -188,7 +189,7 @@ async function capInitT() {
     for (const t of S.cap.trades.filter(t => t.open)) if (!ids.has(t.id)) { t.open = false; await ntfy(`Capital.com demo: ${t.name} closed`, `Closed by its stop. Demo equity now ${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); }
     console.log(`Capital.com demo trading: equity ${CEQ.toFixed(2)}, open positions ${CPOS.length}, risk ${CAP_RISK}% per trade`);
     if (String(env.CAP_MAXLEV || 'on').toLowerCase() === 'on') await capMaxLeverage();
-    await capTopUp();
+    if (CAP_TRADE) await capTopUp();
   } catch (e) { console.log('Capital.com trading init failed: ' + e.message); CEQ = 0; }
 }
 // demo: use the highest leverage Capital.com allows for each asset type, so bigger positions fit the margin
@@ -244,7 +245,7 @@ async function capEnter(m, tf, c, ev, bo) {
   await ntfy(`Capital.com demo: ${body.direction} ${m.name} opened`, `Size ${z} at about ${R5(px)} · stop ${R5(stop)}${body.profitLevel ? ' · target ' + body.profitLevel : ' · trailing stop'} · risk about $${risk$.toFixed(2)} (${CAP_RISK}%).`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
 }
 async function capManage(m, tf, ev) {
-  if (!CAP_TRADE || !CEQ) return;
+  if (!CAP_DEMO || !CEQ) return;
   for (const t of S.cap.trades.filter(t => t.open && t.mid === m.id && t.tf === tf && t.bo)) {
     try {
       const cur = ev.current;
@@ -252,6 +253,87 @@ async function capManage(m, tf, ev) {
       const ns = +cur.stopNow.toFixed(t.dg);
       if (t.d * (ns - t.sl) > 0) { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: ns }); t.sl = ns; await ntfy(`Capital.com demo: ${t.name} stop moved`, `New stop ${ns}.`, { priority: 2 }); }
     } catch (e) { console.log(`Capital.com manage ${t.name} failed: ${e.message}`); }
+  }
+}
+
+/* ---------- ACTIVE engine: pending orders at Capital.com (demo), refreshed every run ---------- */
+const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'on').toLowerCase() === 'on';
+const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 10, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
+S.act = S.act || {}; S.act.orders = S.act.orders || {}; S.act.trades = S.act.trades || []; S.act.pick = S.act.pick || {}; S.act.log = S.act.log || [];
+const isoUTC = t => new Date(t).toISOString().slice(0, 19);
+function alog(x) { console.log('ACTIVE ' + x); S.act.log.unshift({ t: Date.now(), m: x }); S.act.log = S.act.log.slice(0, 80); }
+async function actRun() {
+  if (!ACT_ON || FULLTEST || !CST || !CEQ) return;
+  const ms = E.TFMS[ACT_TF];
+  let wo = (await cj('GET', '/api/v1/workingorders')).workingOrders || [];
+  let pos = (await cj('GET', '/api/v1/positions')).positions || [];
+  const posByEpic = e => pos.filter(x => x.market && x.market.epic === e);
+  // 1. trades that closed since last run
+  const ids = new Set(pos.map(x => x.position.dealId));
+  for (const t of S.act.trades.filter(t => t.open)) if (!ids.has(t.id)) {
+    t.open = false; t.closed = Date.now();
+    await ntfy(`Active: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Hit its ${t.tpHint || 'stop-loss or take-profit'}. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] });
+    alog(`${t.name} trade closed`);
+  }
+  for (const m of E.DEF.filter(m => m.cap)) {
+    try {
+      const mine = new Set(S.act.orders[m.cap] || []), myWo = wo.filter(x => mine.has(x.workingOrderData.dealId));
+      const held = posByEpic(m.cap);
+      // 2. a pending order filled -> record it, cancel the other side
+      for (const x of held) {
+        const id = x.position.dealId; if (S.act.trades.some(t => t.id === id) || S.cap.trades.some(t => t.id === id && t.open)) continue;
+        if (!myWo.length && !(S.act.orders[m.cap] || []).length) continue; // not ours
+        const d = x.position.direction === 'BUY' ? 1 : -1;
+        S.act.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, d, open: true, t: Date.now(), level: +x.position.level, size: +x.position.size });
+        S.act.trades = S.act.trades.slice(0, 200);
+        alog(`${m.name} ${d > 0 ? 'BUY' : 'SELL'} order filled at ${x.position.level}`);
+        await ntfy(`Active: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} filled`, `Size ${x.position.size} at ${x.position.level}. Stop ${x.position.stopLevel ?? '-'} · target ${x.position.profitLevel ?? '-'}. Risk about ${ACT_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+      }
+      if (held.length) {
+        for (const x of myWo) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
+        S.act.orders[m.cap] = [];
+        // 3. time exit after 2 days
+        for (const t of S.act.trades.filter(t => t.open && t.epic === m.cap && Date.now() - t.t > ACT_HOLD_H * 36e5)) {
+          try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; alog(`${m.name} closed after ${ACT_HOLD_H} h`); await ntfy(`Active: ${m.name} closed`, `Open for ${ACT_HOLD_H} hours without hitting stop or target - closed.`, { priority: 3 }); } catch (e) { }
+        }
+        continue;
+      }
+      // 4. no position: cancel old orders, place fresh ones
+      for (const x of myWo) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
+      S.act.orders[m.cap] = [];
+      if (E.newsBlock(ACT_TF, Date.now(), m.id) || E.riskBlock(ACT_TF, Date.now(), m.id)) { alog(`${m.name}: no orders (news / holiday / weekend filter)`); continue; }
+      const day = new Date().toISOString().slice(0, 10);
+      if (!S.act.pick[m.id] || S.act.pick[m.id].day !== day) {
+        const Rl = await capital(m.cap, ACT_TF, 3000); let best = null;
+        for (const v of ['brk', 'brk2', 'band']) { const a = E.evaluateActive(Rl, { ms, spread: m.spr || 5e-4, variant: v }); if (!best || a.stats.exp > best.exp) best = { v, exp: a.stats.exp, n: a.stats.n }; }
+        S.act.pick[m.id] = { day, v: best.v, exp: best.exp, n: best.n };
+      }
+      const pk = S.act.pick[m.id], R = await capital(m.cap, ACT_TF, 400);
+      const a = E.evaluateActive(R, { ms, spread: m.spr || 5e-4, variant: pk.v });
+      if (!a.orders.length) continue;
+      const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+      const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+      const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, P = x => +(+x).toFixed(dg), bid = +sn.bid, ask = +sn.offer;
+      const placed = [];
+      for (const o of a.orders) {
+        // an order on the wrong side of the current price would fill at once: skip it
+        const px = o.d > 0 ? ask : bid;
+        if (o.type === 'STOP' ? o.d * (o.level - px) <= 0 : o.d * (px - o.level) <= 0) continue;
+        const risk$ = CEQ * ACT_RISK / 100; let z = Math.floor(risk$ / o.r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+        if (z < mn) { alog(`${m.name}: smallest size risks more than ${ACT_RISK}%, skipped`); continue; }
+        const body = { epic: m.cap, direction: o.d > 0 ? 'BUY' : 'SELL', size: z, level: P(o.level), type: o.type, guaranteedStop: false, stopLevel: P(o.sl), profitLevel: P(o.tp), goodTillDate: isoUTC(Date.now() + ACT_GTD_H * 36e5) };
+        try { const j = await cj('POST', '/api/v1/workingorders', body); const id = await capConfirm(j.dealReference); placed.push(id); alog(`${m.name}: ${body.direction} ${o.type} ${z} @ ${body.level} (stop ${body.stopLevel}, target ${body.profitLevel})`); }
+        catch (e) { alog(`${m.name}: order refused - ${e.message}`); }
+      }
+      S.act.orders[m.cap] = placed;
+    } catch (e) { alog(`${m.name}: ${e.message}`); }
+  }
+  // 5. one short daily report
+  const day = new Date().toISOString().slice(0, 10);
+  if (S.act.reportDay !== day && new Date().getUTCHours() >= 4) {
+    const closed = S.act.trades.filter(t => t.closed && Date.now() - t.closed < 864e5).length, open = S.act.trades.filter(t => t.open).length;
+    if (S.act.eqDay) await ntfy('My Signals daily report', `Demo equity $${CEQ.toFixed(2)} (${CEQ >= S.act.eqDay ? '+' : ''}${(CEQ - S.act.eqDay).toFixed(2)} in 24 h). Trades closed: ${closed}. Open now: ${open}.`, { priority: 3, tags: ['bar_chart'] });
+    S.act.reportDay = day; S.act.eqDay = CEQ;
   }
 }
 
@@ -309,6 +391,7 @@ async function capManage(m, tf, ev) {
       if (S.fail[m.id] === 12 && (!S.warned[m.id] || Date.now() - S.warned[m.id] > 864e5)) { S.warned[m.id] = Date.now(); await ntfy(`My Signals: ${m.name} is not loading`, e.message + ' (for about an hour). Other markets keep working.', { priority: 3 }); }
     }
   }
+  try { await actRun(); } catch (e) { console.log('Active engine failed: ' + e.message); }
   if (TOPIC && S.startedTopic !== TOPIC + ':v4' && !env.FULL) {
     S.startedTopic = TOPIC + ':v4';
     await ntfy('My Signals alert server is running', `Checking ${markets.length} markets every 5 minutes: 4h pullback, and on the 1 day chart the best of 4 classic strategies per market. News and holiday filters are on. Prices: ${useCap ? 'Capital.com ' + (CAPENV === 'live' ? 'Live' : 'Demo') : 'Binance'}.\nWorking: ${ok.join(', ') || 'none'}` + (bad.length ? `\nNot loading: ${bad.join('; ')}` : ''), { priority: 3, tags: ['rocket'] });

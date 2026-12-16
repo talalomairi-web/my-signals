@@ -353,7 +353,7 @@ let busy=false;
 async function cycle(force){if(busy){if(force)cycle.again=true;return}busy=true;$('#status').textContent='Updating…';
  if(CAP.on&&!CS.cst&&!CS.fail&&!capLoginP&&Date.now()-CS.tryAt>6e4)await capLogin();
  for(const m of C.mk){await update(m,force);renderCards()}renderScore();renderChrome();
- busy=false;lastCycle=Date.now();
+ busy=false;lastCycle=Date.now();if(capOn()&&!CK.at)ckRefresh(true);
  const src=capOn()?'Capital.com '+(CAP.env==='live'?'Live':'Demo'):'Binance';
  $('#status').textContent=`${src} · checked ${hm(Date.now())}${liveOn()?' · live prices on':''}`;
  if(cycle.again){cycle.again=false;cycle(true)}}
@@ -405,8 +405,7 @@ function card(m){const s=ST[m.id]||{};
 const CAL=new Set();let pendR=false;
 function renderNow(){const ae=document.activeElement;if(ae&&(ae.tagName==='SELECT'||(ae.tagName==='INPUT'&&ae.type!=='checkbox'))&&$('#now').contains(ae)){renderNow.pend=true;return}renderNow.pend=false;const act=C.mk.map(m=>({m,p:plan(m,ST[m.id]||{})})).filter(x=>x.p);
  const ready=C.mk.filter(m=>ST[m.id]&&ST[m.id].ev).length;
- const nowHtml=`<h2>${act.length?'Trades to take now':'No trades right now'}</h2>`+(act.length?act.map(({m,p})=>`<a href="#c-${m.id}" class="${p.d>0?'buy':'sell'}"><span><b class="k">${p.d>0?'BUY':'SELL'}</b> ${esc(m.name||m.sym)} <span class="grade ${p.practice?'C':p.grade}">${p.practice?'Practice':p.grade}</span></span><span class="small mute">${p.st==='active'?'enter now':p.st==='join'?'join trend':'limit at '+fp(p.e+effOff(m))}</span></a>`).join(''):
-  `<p class="small mute" style="margin:0">${ready<C.mk.length?`Testing markets… (${ready} of ${C.mk.length} ready)`:`All ${C.mk.length} markets checked. A trade appears here, with an alert, when a market passes every rule — on the ${C.tf} chart that can be a few times a week.`}</p>`)+autoPanel();if(nowHtml!==renderNow.last){renderNow.last=nowHtml;$('#now').innerHTML=nowHtml}}
+ const nowHtml=cockpitHtml();if(nowHtml!==renderNow.last){renderNow.last=nowHtml;$('#now').innerHTML=nowHtml}}
 function renderCards(){const ae=document.activeElement;if(ae&&ae.tagName==='INPUT'&&$('#grid').contains(ae)){pendR=true;return}pendR=false;
  const rank=m=>{const s=ST[m.id]||{},p=plan(m,s);return p?(p.grade==='A'?0:1):s.ev&&s.ev.gate?2:3};
  const gh=C.mk.slice().sort((a,b)=>rank(a)-rank(b)).map(card).join('');if(gh!==renderCards.last){renderCards.last=gh;$('#grid').innerHTML=gh}renderNow()}
@@ -449,7 +448,7 @@ const stepSz=(z,ci)=>{const inc=ci.inc>0?ci.inc:0.01;return+(Math.floor(z/inc+1e
 function newDay(acc){if(AUTO.day!==today()){AUTO.day=today();AUTO.count=0;AUTO.halt='';AUTO.dayStart=acc?acc.eq:0;saveAuto()}}
 let autoBusy=false,autoQ=Promise.resolve();
 const autoKey=(m,p)=>m.id+':'+C.tf+':'+(p.sigT||p.t);
-function autoOnSignal(m,s,p){autoQ=autoQ.then(()=>autoRun(m,s,p)).catch(()=>{});return autoQ}
+function autoOnSignal(m,s,p){return Promise.resolve();autoQ=autoQ.then(()=>autoRun(m,s,p)).catch(()=>{});return autoQ}
 async function autoRun(m,s,p){
  AUTO.done=AUTO.done||{};if(!AUTO.on||AUTO.done[autoKey(m,p)])return;
  const why=!isDemo()?'not on the Demo account':!capOn()?'Capital.com not connected':!viaCap(m)?m.name+' has no Capital.com prices':p.st!=='active'&&p.st!=='join'?'price already moved':p.practice&&!practice()?'failed the history test':p.weak&&!C.relaxed?'weaker proof is switched off':null;
@@ -498,7 +497,7 @@ async function autoWatchRun(){if(!capOn()||!isDemo()||autoBusy)return;
   if(AUTO.on){for(const m of C.mk){const q=ST[m.id];if(!q)continue;const p=plan(m,q);if(p&&(p.st==='active'||p.st==='join'))await autoOnSignal(m,q,p)}
    const acc=await capAccount();newDay(acc);if(AUTO.dayStart&&AUTO.halt!==today()&&acc.eq<=AUTO.dayStart*(1-lim().dayLoss/100)){AUTO.halt=today();saveAuto();alog(`Down ${lim().dayLoss}% today — no new trades until tomorrow.`);notify('Auto-trading paused for today',`Daily loss limit of ${lim().dayLoss}% reached`,false)}}}
  catch(e){}}
-setInterval(autoWatch,15e3);
+// the app no longer trades by itself: the GitHub engine does (see the cockpit)
 let closeArm=0,closing=false;
 async function autoCloseAll(){closing=true;renderNow();let n=0,fail=0,err='';
  try{const pos=await capReq('GET','/api/v1/positions'),list=pos.positions||[];
@@ -526,6 +525,56 @@ $('#now').addEventListener('click',async e=>{const b=e.target.closest('button');
  else if(b.id==='autoStop'){AUTO.on=false;saveAuto();alog('Auto-trading stopped. Open trades keep their stop-loss and take-profit.')}
  else if(b.id==='autoClose'){if(closing)return;if(Date.now()-closeArm>5000){closeArm=Date.now();renderNow();setTimeout(renderNow,5100);return}await autoCloseAll()}
  renderNow()});
+
+
+/* ---------- COCKPIT: what your engine is doing on the Capital.com demo (the app itself no longer trades) ---------- */
+const CK={acc:null,pos:[],wo:[],tx:[],run:null,at:0,txAt:0,runAt:0,err:'',busy:false,closeArm:0,cancelArm:0,working:''};
+const ghRepo=(()=>{const h=location.hostname.match(/^([^.]+)\.github\.io$/i),p=location.pathname.split('/').filter(Boolean)[0];return h&&p?h[1]+'/'+p:'talalomairi-web/my-signals'})();
+const money=x=>(x<0?'-$':'$')+Math.abs(x).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+const ago=t=>{const m=(Date.now()-t)/6e4;return m<1?'just now':m<60?Math.round(m)+' min ago':m<2880?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'};
+async function ckRefresh(force){
+ if(CK.busy||!capOn())return;CK.busy=true;
+ try{
+  const a=await capReq2('GET','/api/v1/accounts'),acc=(a.accounts||[]).find(x=>x.preferred)||(a.accounts||[])[0],b=(acc&&acc.balance)||{};
+  CK.acc={bal:+b.balance||0,pl:+b.profitLoss||0,av:b.available!=null?+b.available:null,cur:acc&&acc.currency||'USD'};
+  CK.pos=(await capReq2('GET','/api/v1/positions')).positions||[];
+  CK.wo=(await capReq2('GET','/api/v1/workingorders')).workingOrders||[];
+  if(force||Date.now()-CK.txAt>6e4){try{CK.tx=((await capReq2('GET','/api/v1/history/transactions?lastPeriod=86400')).transactions||[]).filter(x=>/TRADE/i.test(x.transactionType||''));CK.txAt=Date.now()}catch(e){}}
+  CK.at=Date.now();CK.err='';
+ }catch(e){CK.err=e.message}
+ if(force||Date.now()-CK.runAt>12e4){try{const r=await fetch(`https://api.github.com/repos/${ghRepo}/actions/workflows/alerts.yml/runs?per_page=1`);const j=await r.json();const x=(j.workflow_runs||[])[0];if(x){CK.run={t:Date.parse(x.run_started_at||x.created_at),st:x.status,ok:x.conclusion}};CK.runAt=Date.now()}catch(e){}}
+ CK.busy=false;renderNow()}
+// read-only calls work on any account; closing and cancelling only on Demo
+async function capReq2(method,path,body){if(method!=='GET'&&!isDemo())throw Error('Only allowed on the Demo account');
+ const go=()=>fetch(capBase()+path,{method,headers:{'X-SECURITY-TOKEN':CS.sec,'CST':CS.cst,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+ let r=await go();if(r.status===401){await capLogin();if(!CS.cst)throw Error('Capital.com session ended');r=await go()}
+ let j={};try{j=await r.json()}catch(e){}if(!r.ok)throw Error((j&&j.errorCode)||('Capital.com '+r.status));return j}
+setInterval(()=>{if(document.visibilityState==='visible')ckRefresh(false)},15e3);
+function cockpitHtml(){
+ if(!capOn())return`<h2>Your trading engine</h2><p class="small mute" style="margin:0">Connect Capital.com (Settings → Capital.com, Account = <b>Demo</b>) to see the engine's trades, orders and results here.</p>`;
+ const A=CK.acc,eq=A?A.bal+A.pl:0,run=CK.run;
+ const runTxt=run?`${run.st==='completed'?'last check':'checking now'} ${ago(run.t)}${run.ok&&run.ok!=='success'?' ('+run.ok+')':''}`:'engine status loading…';
+ let h=`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Trading engine · Capital.com ${CAP.env==='live'?'Live':'Demo'}</h2><span class="small" style="color:${run&&Date.now()-run.t<12*36e5?'var(--buy)':'var(--acc)'}">● ${esc(runTxt)}</span></div>`;
+ if(A)h+=`<div class="kpi" style="margin:10px 0 6px"><div><b>${money(eq)}</b><span>Equity</span></div><div><b>${money(A.bal)}</b><span>Balance</span></div><div><b style="color:${A.pl>=0?'var(--buy)':'var(--sell)'}">${A.pl>=0?'+':''}${money(A.pl)}</b><span>Open profit/loss</span></div><div><b>${CK.pos.length} · ${CK.wo.length}</b><span>Open trades · orders</span></div></div>`;
+ else h+=`<p class="small mute">${CK.err?esc(CK.err):'Loading your demo account…'}</p>`;
+ const row=(l,r,c)=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:8px 10px;background:var(--pan2);border-radius:10px;margin-top:6px;border-left:4px solid ${c}"><span>${l}</span><span style="text-align:right;white-space:nowrap">${r}</span></div>`;
+ h+=`<h3 style="margin:14px 0 2px">Open trades</h3>`;
+ h+=CK.pos.length?CK.pos.map(x=>{const p=x.position||{},m=x.market||{},b=p.direction==='BUY',u=+p.upl||0;return row(`<b style="color:${b?'var(--buy)':'var(--sell)'}">${esc(p.direction)}</b> ${esc(m.instrumentName||m.epic)}<br><span class="small mute">${p.size} at ${fp(+p.level)} · stop ${p.stopLevel!=null?fp(+p.stopLevel):'—'} · target ${p.profitLevel!=null?fp(+p.profitLevel):'—'}</span>`,`<b style="color:${u>=0?'var(--buy)':'var(--sell)'}">${u>=0?'+':''}${money(u)}</b><br><span class="small mute">${p.createdDateUTC?ago(Date.parse(p.createdDateUTC+'Z')):''}</span>`,b?'var(--buy)':'var(--sell)')}).join(''):`<p class="small mute" style="margin:4px 0 0">No open trades.</p>`;
+ h+=`<h3 style="margin:14px 0 2px">Pending orders <span class="small mute" style="font-weight:400">— wait at Capital.com and fill by themselves</span></h3>`;
+ h+=CK.wo.length?CK.wo.map(x=>{const w=x.workingOrderData||{},m=x.marketData||{},b=w.direction==='BUY';return row(`<b style="color:${b?'var(--buy)':'var(--sell)'}">${esc(w.direction)} ${esc(w.orderType)}</b> ${esc(m.instrumentName||w.epic)}<br><span class="small mute">${w.orderSize} at ${fp(+w.orderLevel)}${w.stopDistance?' · stop '+fp(+w.orderLevel+(b?-1:1)*w.stopDistance):''}${w.profitDistance?' · target '+fp(+w.orderLevel+(b?1:-1)*w.profitDistance):''}</span>`,`<span class="small mute">${w.goodTillDateUTC?'until '+hm(Date.parse(w.goodTillDateUTC+'Z')):''}</span>`,'var(--blue)')}).join(''):`<p class="small mute" style="margin:4px 0 0">No pending orders right now.</p>`;
+ h+=`<h3 style="margin:14px 0 2px">Last 24 hours</h3>`;
+ h+=CK.tx.length?CK.tx.slice(0,12).map(x=>{const v=+x.size||0;return row(`${esc(x.instrumentName||'')}<br><span class="small mute">${esc(x.note||x.transactionType||'')}</span>`,`<b style="color:${v>=0?'var(--buy)':'var(--sell)'}">${v>=0?'+':''}${money(v)}</b><br><span class="small mute">${x.dateUtc?hm(Date.parse(x.dateUtc+'Z')):''}</span>`,'var(--rule)')}).join(''):`<p class="small mute" style="margin:4px 0 0">No closed trades in the last 24 hours.</p>`;
+ if(isDemo()&&(CK.pos.length||CK.wo.length)){const ca=Date.now()-CK.closeArm<5000,cc=Date.now()-CK.cancelArm<5000;
+  h+=`<div class="row">${CK.pos.length?`<button type="button" id="ckClose" style="${ca?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${CK.working==='close'?'Closing…':ca?'Tap again to close all':'Close all trades'}</button>`:''}${CK.wo.length?`<button type="button" id="ckCancel" style="${cc?'background:var(--sell);border-color:var(--sell);color:#fff':''}">${CK.working==='cancel'?'Cancelling…':cc?'Tap again to cancel all':'Cancel all orders'}</button>`:''}</div>`}
+ if(CK.msg)h+=`<p class="small" style="margin:8px 0 0">${esc(CK.msg)}</p>`;
+ h+=`<p class="small mute" style="margin:10px 0 0">Your GitHub engine places these orders on the 1h chart at ${'10'}% risk each and checks a few times a day; Capital.com fills orders and closes trades at their stop or target in between. To pause the engine: GitHub variable <code>ACT_TRADE</code> = <code>off</code>.</p>`;
+ return h}
+$('#now').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b||(b.id!=='ckClose'&&b.id!=='ckCancel'))return;
+ const k=b.id==='ckClose'?'closeArm':'cancelArm';if(Date.now()-CK[k]>5000){CK[k]=Date.now();renderNow();setTimeout(renderNow,5100);return}
+ CK[k]=0;CK.working=b.id==='ckClose'?'close':'cancel';renderNow();let n=0,f=0,err='';
+ const list=b.id==='ckClose'?CK.pos.map(x=>['/api/v1/positions/',x.position.dealId]):CK.wo.map(x=>['/api/v1/workingorders/',x.workingOrderData.dealId]);
+ for(const[p,id]of list){try{await capReq2('DELETE',p+encodeURIComponent(id));n++}catch(e){f++;err=e.message}}
+ CK.working='';CK.msg=`${b.id==='ckClose'?'Closed':'Cancelled'} ${n}${f?`, ${f} failed (${err})`:''}.`;await ckRefresh(true)});
 
 /* ---------- live prices ---------- */
 /* ---------- live prices (Binance stream) ---------- */
