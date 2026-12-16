@@ -373,6 +373,68 @@
     return res;
   }
 
+
+  /* ---------- ACTIVE strategies: pending orders left at the broker (refreshed every few hours) ----------
+     brk  : 20-bar channel breakout STOP orders, only in the direction of the 200-bar trend. Stop 1.5 ATR, target 2R.
+     brk2 : same, both directions, no trend filter.
+     band : Bollinger-band pullback LIMIT orders with the 200-bar trend: buy the lower band (sell the upper),
+            stop 1.5 ATR, target the middle band.
+     The test places orders only every `refresh` bars (like a server that runs a few times a day), fills them at the
+     order price (or worse if price gaps), and counts a stop and target hit in the same bar as a loss. */
+  const ACTIVE = { brk: 'Breakout stop orders with the trend', brk2: 'Breakout stop orders, both ways', band: 'Pullback limit orders at the bands' };
+  function activeOrders(X, K, i, v) {
+    const a = K.at[i]; if (a == null || K.e200[i] == null || K.mid[i] == null) return [];
+    const up = X.c[i] > K.e200[i], dn = X.c[i] < K.e200[i], out = [];
+    if (v === 'band') {
+      if (up && K.lo[i] < X.c[i]) { const e = K.lo[i], r = 1.5 * a; if (K.mid[i] - e > 0.5 * r) out.push({ d: 1, type: 'LIMIT', level: e, sl: e - r, tp: K.mid[i], r }); }
+      if (dn && K.hi[i] > X.c[i]) { const e = K.hi[i], r = 1.5 * a; if (e - K.mid[i] > 0.5 * r) out.push({ d: -1, type: 'LIMIT', level: e, sl: e + r, tp: K.mid[i], r }); }
+      return out;
+    }
+    let hh = -Infinity, ll = Infinity; for (let k = i - 19; k <= i; k++) { hh = Math.max(hh, X.h[k]); ll = Math.min(ll, X.l[k]); }
+    const r = 1.5 * a;
+    if (v === 'brk2' || up) { const e = hh + 0.1 * a; out.push({ d: 1, type: 'STOP', level: e, sl: e - r, tp: e + 2 * r, r }); }
+    if (v === 'brk2' || dn) { const e = ll - 0.1 * a; out.push({ d: -1, type: 'STOP', level: e, sl: e + r, tp: e - 2 * r, r }); }
+    return out;
+  }
+  function activeCtx(X) {
+    const c = X.c, n = c.length, mid = sma(c, 20), sd = new Array(n).fill(null);
+    for (let i = 19; i < n; i++) { let m = mid[i], q = 0; for (let k = i - 19; k <= i; k++) q += (c[k] - m) ** 2; sd[i] = Math.sqrt(q / 20); }
+    return { at: X.at, e200: X.e200, mid, hi: mid.map((m, i) => m == null ? null : m + 2 * sd[i]), lo: mid.map((m, i) => m == null ? null : m - 2 * sd[i]) };
+  }
+  function evaluateActive(R, opt) {
+    opt = opt || {}; const X = prep(R), n = X.c.length, K = activeCtx(X), spread = opt.spread || 0, v = opt.variant || 'brk';
+    const refresh = Math.max(1, Math.round((opt.refreshMs || 6 * 36e5) / (opt.ms || 36e5))), maxHold = opt.maxHold || 48;
+    const trades = []; let i = 210, pos = null;
+    while (i < n - 1) {
+      if (!pos) {
+        const ords = activeOrders(X, K, i, v); let filled = null;
+        for (let j = i + 1; j <= Math.min(n - 1, i + refresh) && !filled; j++) {
+          const hits = ords.filter(o => o.type === 'STOP' ? (o.d > 0 ? X.h[j] >= o.level : X.l[j] <= o.level) : (o.d > 0 ? X.l[j] <= o.level : X.h[j] >= o.level));
+          if (!hits.length) continue;
+          if (hits.length > 1) { trades.push({ i: j, d: 0, r: -1 - spread * X.c[j] / hits[0].r, both: true }); filled = 'both'; i = j; break; }
+          const o = hits[0], gap = o.type === 'STOP' ? (o.d > 0 ? Math.max(o.level, X.o[j]) : Math.min(o.level, X.o[j])) : (o.d > 0 ? Math.min(o.level, X.o[j]) : Math.max(o.level, X.o[j]));
+          pos = { d: o.d, e: gap, sl: o.sl, tp: o.tp, r: Math.abs(gap - o.sl), j0: j }; filled = 'one';
+          // same bar: stop first
+          if (o.d > 0 ? X.l[j] <= pos.sl : X.h[j] >= pos.sl) { trades.push({ i: j, d: o.d, r: -Math.abs(pos.e - pos.sl) / pos.r - spread * pos.e / pos.r }); pos = null; i = j; }
+          else i = j;
+        }
+        if (!filled) i += refresh;
+        continue;
+      }
+      const j = i + 1; if (j >= n) break;
+      const p = pos; let res = null;
+      if (p.d > 0 ? X.l[j] <= p.sl : X.h[j] >= p.sl) res = -1;
+      else if (p.d > 0 ? X.h[j] >= p.tp : X.l[j] <= p.tp) res = p.d * (p.tp - p.e) / p.r;
+      else if (j - p.j0 >= maxHold) res = p.d * (X.c[j] - p.e) / p.r;
+      if (res != null) { trades.push({ i: j, d: p.d, r: res - spread * p.e / p.r }); pos = null; }
+      i = j;
+    }
+    const rs = trades.map(t => t.r), S = stats(rs), split = Math.floor(n * 0.6), O = stats(trades.filter(t => t.i >= split).map(t => t.r));
+    let ts = 0; if (rs.length > 2) { const sd = Math.sqrt(rs.reduce((a, b) => a + (b - S.exp) ** 2, 0) / (rs.length - 1)); ts = sd ? S.exp / (sd / Math.sqrt(rs.length)) : 0; }
+    const days = (X.t[n - 1] - X.t[210]) / 864e5;
+    return { variant: v, name: ACTIVE[v], stats: S, oosStats: O, tscore: ts, perDay: S.n / Math.max(days, 1), days, orders: activeOrders(X, K, n - 1, v), last: { t: X.t[n - 1], c: X.c[n - 1], atr: X.at[n - 1] } };
+  }
+
   // which strategy each timeframe uses
   const strategyFor = tf => tf === '1d' ? 'breakout' : 'pullback';
   function evaluateFor(tf, R, H, opt) { return strategyFor(tf) === 'breakout' ? evaluateDaily(R, opt) : evaluate(R, H, opt); }
@@ -425,6 +487,6 @@
   }
 
 
-  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, riskBlock, evaluateDaily, DAILY, evaluateBreakout, BO, evaluateFor, strategyFor };
+  const Engine = { ema, rsi, atr, adx, prep, setupAt, simulate, stats, evaluate, entryState, PROFILES, levels, fmtR, TFMS, HI, NEWSWIN, DEF, EVENTS, nextNews, newsBlock, riskBlock, evaluateActive, ACTIVE, evaluateDaily, DAILY, evaluateBreakout, BO, evaluateFor, strategyFor };
   if (typeof module !== 'undefined' && module.exports) module.exports = Engine; else root.Engine = Engine;
 })(typeof self !== 'undefined' ? self : this);
