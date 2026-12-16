@@ -57,6 +57,7 @@ jobs:
           FULL: ${{ inputs.timeframe }}
           STRATEGY: ${{ inputs.strategy }}
           FORCE: ${{ inputs.force }}
+          INTRA: ${{ inputs.strategy == 'daily-intra' && '1' || '' }}
           ACCOUNT: '333'
           RISK: '1'
           APP_URL: https://talalomairi-web.github.io/my-signals/

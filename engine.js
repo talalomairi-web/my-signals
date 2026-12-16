@@ -299,8 +299,15 @@
   };
   function sma(a, n) { const o = new Array(a.length).fill(null); let s = 0; for (let i = 0; i < a.length; i++) { s += a[i]; if (i >= n) s -= a[i - n]; if (i >= n - 1) o[i] = s / n; } return o; }
   function dailyCtx(X) { return { at20: atr(X.h, X.l, X.c, 20), r2: rsi(X.c, 2), s5: sma(X.c, 5), s200: sma(X.c, 200) }; }
-  function dSignal(X, K, P, i) {
+  function dSignal(X, K, P, i, intra) {
     const a = K.at20[i]; if (a == null) return null; const c = X.c[i];
+    if (intra && P.kind !== 'mr') {
+      if (i < P.entry + 1 || K.at20[i - 1] == null) return null;
+      let hi = -Infinity, lo = Infinity; for (let k = i - P.entry; k < i; k++) { hi = Math.max(hi, X.h[k]); lo = Math.min(lo, X.l[k]); }
+      const up = X.h[i] > hi, dn = X.l[i] < lo; if (up === dn) return null;
+      const d = up ? 1 : -1, e = up ? Math.max(hi, X.o[i]) : Math.min(lo, X.o[i]), r = P.stopAtr * K.at20[i - 1];
+      return { i, t: X.t[i], d, e, sl: e - d * r, r, atr: K.at20[i - 1], intra: true, checks: [(d > 0 ? 'Broke above the ' : 'Broke below the ') + P.entry + '-day ' + (d > 0 ? 'high' : 'low')] };
+    }
     if (P.kind === 'mr') {
       if (K.s200[i] == null || K.r2[i] == null) return null;
       const d = c > K.s200[i] && K.r2[i] < 10 ? 1 : c < K.s200[i] && K.r2[i] > 90 ? -1 : 0; if (!d) return null;
@@ -320,6 +327,7 @@
   }
   function dSim(X, K, P, s, costR) {
     const st = {};
+    if (s.intra && (s.d > 0 ? X.l[s.i] <= s.sl : X.h[s.i] >= s.sl)) return { r: -1 - costR, j: s.i, st: 'stop' };
     for (let j = s.i + 1; j < X.c.length; j++) {
       const m = dManage(X, K, P, s, j, st);
       if (s.d > 0 ? X.l[j] <= m.stop : X.h[j] >= m.stop) return { r: s.d * (m.stop - s.e) / s.r - costR, j, st: 'stop' };
@@ -327,10 +335,10 @@
     }
     return null;
   }
-  function dRun(X, K, P, spread) {
+  function dRun(X, K, P, spread, intra) {
     const n = X.c.length, split = Math.floor(n * 0.6), trades = []; let busyTo = -1, open = null;
     for (let i = 201; i < n; i++) {
-      if (i <= busyTo) continue; const s = dSignal(X, K, P, i); if (!s) continue;
+      if (i <= busyTo) continue; const s = dSignal(X, K, P, i, intra); if (!s) continue;
       const z = i < n - 1 ? dSim(X, K, P, s, spread * s.e / s.r) : null;
       if (!z) { open = s; break; }
       trades.push({ i, t: s.t, d: s.d, oos: i >= split, r: z.r }); busyTo = z.j;
@@ -347,7 +355,8 @@
     if (n < 260) { res.why = 'Not enough price history to test this market yet.'; res.stats = stats([]); res.oosStats = stats([]); res.isStats = stats([]); return res; }
     let best = null;
     for (const k in DAILY) {
-      const z = dRun(X, K, DAILY[k], spread); res.all[k] = { name: DAILY[k].name, n: z.stats.n, exp: z.stats.exp, win: z.stats.win, t: z.tscore, oos: z.oosStats.exp, oosN: z.oosStats.n, dd: z.stats.dd, pf: z.stats.pf };
+      if (opt.intra && DAILY[k].kind === 'mr') continue;
+      const z = dRun(X, K, DAILY[k], spread, opt.intra); res.all[k] = { name: DAILY[k].name, n: z.stats.n, exp: z.stats.exp, win: z.stats.win, t: z.tscore, oos: z.oosStats.exp, oosN: z.oosStats.n, dd: z.stats.dd, pf: z.stats.pf };
       z.pass = z.stats.n >= 15 && z.tscore >= 2.0 && z.stats.pf >= 1.3 && z.oosStats.n >= 5 && z.oosStats.exp > 0; z.k = k;
       if (!best || (z.pass && !best.pass) || (z.pass === best.pass && z.tscore > best.tscore)) best = z;
     }
