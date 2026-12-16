@@ -325,21 +325,22 @@
     if (P.kind === 'ch') { st.best = st.best == null ? s.e : (s.d > 0 ? Math.max(st.best, X.c[j - 1]) : Math.min(st.best, X.c[j - 1])); const tr = st.best - s.d * P.chand * K.at20[j - 1]; return { stop: s.d > 0 ? Math.max(s.sl, tr) : Math.min(s.sl, tr), exitClose: false }; }
     return { stop: s.sl, exitClose: K.s5[j] != null && (s.d > 0 ? X.c[j] > K.s5[j] : X.c[j] < K.s5[j]) };
   }
-  function dSim(X, K, P, s, costR) {
-    const st = {};
+  function dSim(X, K, P, s, costR, tpR) {
+    const st = {}, tp = tpR ? s.e + s.d * tpR * s.r : null;
     if (s.intra && (s.d > 0 ? X.l[s.i] <= s.sl : X.h[s.i] >= s.sl)) return { r: -1 - costR, j: s.i, st: 'stop' };
     for (let j = s.i + 1; j < X.c.length; j++) {
       const m = dManage(X, K, P, s, j, st);
       if (s.d > 0 ? X.l[j] <= m.stop : X.h[j] >= m.stop) return { r: s.d * (m.stop - s.e) / s.r - costR, j, st: 'stop' };
+      if (tp != null && (s.d > 0 ? X.h[j] >= tp : X.l[j] <= tp)) return { r: tpR - costR, j, st: 'tp' };
       if (m.exitClose) return { r: s.d * (X.c[j] - s.e) / s.r - costR, j, st: 'exit' };
     }
     return null;
   }
-  function dRun(X, K, P, spread, intra) {
+  function dRun(X, K, P, spread, intra, tpR) {
     const n = X.c.length, split = Math.floor(n * 0.6), trades = []; let busyTo = -1, open = null;
     for (let i = 201; i < n; i++) {
       if (i <= busyTo) continue; const s = dSignal(X, K, P, i, intra); if (!s) continue;
-      const z = i < n - 1 ? dSim(X, K, P, s, spread * s.e / s.r) : null;
+      const z = i < n - 1 ? dSim(X, K, P, s, spread * s.e / s.r, tpR) : null;
       if (!z) { open = s; break; }
       trades.push({ i, t: s.t, d: s.d, oos: i >= split, r: z.r }); busyTo = z.j;
     }
@@ -356,7 +357,7 @@
     let best = null;
     for (const k in DAILY) {
       if (opt.intra && DAILY[k].kind === 'mr') continue;
-      const z = dRun(X, K, DAILY[k], spread, opt.intra); res.all[k] = { name: DAILY[k].name, n: z.stats.n, exp: z.stats.exp, win: z.stats.win, t: z.tscore, oos: z.oosStats.exp, oosN: z.oosStats.n, dd: z.stats.dd, pf: z.stats.pf };
+      const z = dRun(X, K, DAILY[k], spread, opt.intra, opt.tpR); res.all[k] = { name: DAILY[k].name, n: z.stats.n, exp: z.stats.exp, win: z.stats.win, t: z.tscore, oos: z.oosStats.exp, oosN: z.oosStats.n, dd: z.stats.dd, pf: z.stats.pf };
       z.pass = z.stats.n >= 15 && z.tscore >= 2.0 && z.stats.pf >= 1.3 && z.oosStats.n >= 5 && z.oosStats.exp > 0; z.k = k;
       if (!best || (z.pass && !best.pass) || (z.pass === best.pass && z.tscore > best.tscore)) best = z;
     }
