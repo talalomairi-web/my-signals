@@ -258,7 +258,8 @@ async function capManage(m, tf, ev) {
 
 /* ---------- ACTIVE engine: pending orders at Capital.com (demo), refreshed every run ---------- */
 const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'off').toLowerCase() === 'on';
-const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 10, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
+const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 1, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
+const ACT_MARKETS = String(env.ACT_MARKETS || 'silver,oil,eur').split(',').map(x => x.trim()); // swing experiment: only markets the pro engine doesn't trade
 S.act = S.act || {}; S.act.orders = S.act.orders || {}; S.act.trades = S.act.trades || []; S.act.pick = S.act.pick || {}; S.act.log = S.act.log || [];
 const isoUTC = t => new Date(t).toISOString().slice(0, 19);
 function alog(x) { console.log('ACTIVE ' + x); S.act.log.unshift({ t: Date.now(), m: x }); S.act.log = S.act.log.slice(0, 80); }
@@ -272,11 +273,12 @@ async function actRun() {
   const ids = new Set(pos.map(x => x.position.dealId));
   for (const t of S.act.trades.filter(t => t.open)) if (!ids.has(t.id)) {
     t.open = false; t.closed = Date.now();
-    await ntfy(`Active: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Hit its ${t.tpHint || 'stop-loss or take-profit'}. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] });
+    await ntfy(`Swing: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Hit its ${t.tpHint || 'stop-loss or take-profit'}. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] });
     alog(`${t.name} trade closed`);
   }
-  for (const m of E.DEF.filter(m => m.cap)) {
+  for (const m of E.DEF.filter(m => m.cap && ACT_MARKETS.includes(m.id))) {
     try {
+      if ((S.pro && ((S.pro.orders[m.cap] || []).length || S.pro.trades.some(t => t.open && t.epic === m.cap)))) { alog(`${m.name}: left to the pro engine`); continue; }
       const mine = new Set(S.act.orders[m.cap] || []), myWo = wo.filter(x => mine.has(x.workingOrderData.dealId));
       const held = posByEpic(m.cap);
       // 2. a pending order filled -> record it, cancel the other side
@@ -287,14 +289,14 @@ async function actRun() {
         S.act.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, d, open: true, t: Date.now(), level: +x.position.level, size: +x.position.size });
         S.act.trades = S.act.trades.slice(0, 200);
         alog(`${m.name} ${d > 0 ? 'BUY' : 'SELL'} order filled at ${x.position.level}`);
-        await ntfy(`Active: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} filled`, `Size ${x.position.size} at ${x.position.level}. Stop ${x.position.stopLevel ?? '-'} · target ${x.position.profitLevel ?? '-'}. Risk about ${ACT_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+        await ntfy(`Swing: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} filled`, `Size ${x.position.size} at ${x.position.level}. Stop ${x.position.stopLevel ?? '-'} · target ${x.position.profitLevel ?? '-'}. Risk about ${ACT_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
       }
       if (held.length) {
         for (const x of myWo) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
         S.act.orders[m.cap] = [];
         // 3. time exit after 2 days
         for (const t of S.act.trades.filter(t => t.open && t.epic === m.cap && Date.now() - t.t > ACT_HOLD_H * 36e5)) {
-          try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; alog(`${m.name} closed after ${ACT_HOLD_H} h`); await ntfy(`Active: ${m.name} closed`, `Open for ${ACT_HOLD_H} hours without hitting stop or target - closed.`, { priority: 3 }); } catch (e) { }
+          try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; alog(`${m.name} closed after ${ACT_HOLD_H} h`); await ntfy(`Swing: ${m.name} closed`, `Open for ${ACT_HOLD_H} hours without hitting stop or target - closed.`, { priority: 3 }); } catch (e) { }
         }
         continue;
       }
@@ -330,7 +332,7 @@ async function actRun() {
   }
   // 5. one short daily report
   const day = new Date().toISOString().slice(0, 10);
-  if (S.act.reportDay !== day && new Date().getUTCHours() >= 4) {
+  if (false && S.act.reportDay !== day) {
     const closed = S.act.trades.filter(t => t.closed && Date.now() - t.closed < 864e5).length, open = S.act.trades.filter(t => t.open).length;
     if (S.act.eqDay) await ntfy('My Signals daily report', `Demo equity $${CEQ.toFixed(2)} (${CEQ >= S.act.eqDay ? '+' : ''}${(CEQ - S.act.eqDay).toFixed(2)} in 24 h). Trades closed: ${closed}. Open now: ${open}.`, { priority: 3, tags: ['bar_chart'] });
     S.act.reportDay = day; S.act.eqDay = CEQ;
@@ -407,6 +409,8 @@ async function proRun() {
       S.pro.orders[m.cap] = []; plog(`${m.name}: no orders - ${why || 'risk budget full'}`); continue;
     }
     addHeat(m, r);
+    for (const id of (S.act.orders[m.cap] || [])) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(id)); plog(`${m.name}: swing order cancelled - the pro engine takes this market`); } catch (e) { } }
+    S.act.orders[m.cap] = [];
     const o = E.dailyOrders(R, ev.sid); if (!o) continue;
     const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
     const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
@@ -434,7 +438,7 @@ async function proRun() {
   const day = new Date().toISOString().slice(0, 10);
   if (S.pro.reportDay !== day && new Date().getUTCHours() >= 4) {
     const open = S.pro.trades.filter(t => t.open), closed = S.pro.trades.filter(t => t.closed && Date.now() - t.closed < 864e5).length;
-    if (S.pro.eqDay) await ntfy('My Signals daily report', `Demo equity $${CEQ.toFixed(2)} (${CEQ >= S.pro.eqDay ? '+' : ''}${(CEQ - S.pro.eqDay).toFixed(2)} in 24 h). Open: ${open.map(t => (t.d > 0 ? 'BUY ' : 'SELL ') + t.name).join(', ') || 'none'}. Closed in 24 h: ${closed}.`, { priority: 3, tags: ['bar_chart'] });
+    if (S.pro.eqDay) await ntfy('My Signals daily report', `Demo equity $${CEQ.toFixed(2)} (${CEQ >= S.pro.eqDay ? '+' : ''}${(CEQ - S.pro.eqDay).toFixed(2)} in 24 h).\nPro engine - open: ${open.map(t => (t.d > 0 ? 'BUY ' : 'SELL ') + t.name).join(', ') || 'none'}, closed in 24 h: ${closed}.\nSwing experiment - open: ${S.act.trades.filter(t => t.open).map(t => (t.d > 0 ? 'BUY ' : 'SELL ') + t.name).join(', ') || 'none'}, closed in 24 h: ${S.act.trades.filter(t => t.closed && Date.now() - t.closed < 864e5).length}.\nThe app's cockpit shows the scorecard of both.`, { priority: 3, tags: ['bar_chart'] });
     S.pro.reportDay = day; S.pro.eqDay = CEQ;
   }
 }
