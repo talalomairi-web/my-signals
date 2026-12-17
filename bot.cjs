@@ -259,10 +259,34 @@ async function capManage(m, tf, ev) {
 /* ---------- ACTIVE engine: pending orders at Capital.com (demo), refreshed every run ---------- */
 const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'off').toLowerCase() === 'on';
 const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 1, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
+const ACT_NOW = String(env.ACT_NOW || 'on').toLowerCase() === 'on'; // swing enters at market straight away (follow the 1h trend) instead of waiting orders
 const ACT_MARKETS = String(env.ACT_MARKETS || 'silver,oil,eur').split(',').map(x => x.trim()); // swing experiment: only markets the pro engine doesn't trade
 S.act = S.act || {}; S.act.orders = S.act.orders || {}; S.act.trades = S.act.trades || []; S.act.pick = S.act.pick || {}; S.act.log = S.act.log || [];
 const isoUTC = t => new Date(t).toISOString().slice(0, 19);
 function alog(x) { console.log('ACTIVE ' + x); S.act.log.unshift({ t: Date.now(), m: x }); S.act.log = S.act.log.slice(0, 80); }
+// enter now at market in the direction of the 1h trend: stop 1.5 ATR, take-profit 3 ATR (2R), 1% risk, closes after 48 h at the latest
+async function actMarket(m) {
+  const R = await capital(m.cap, ACT_TF, 300); if (R.length < 210) { alog(`${m.name}: not enough 1h candles`); return; }
+  const c = R.map(k => k.c), ema = n => { const k = 2 / (n + 1); let e = c[0]; for (const x of c) e = x * k + e * (1 - k); return e; };
+  const e50 = ema(50), e200 = ema(200), last = c[c.length - 1];
+  let tr = 0; for (let i = R.length - 14; i < R.length; i++) tr += Math.max(R[i].h - R[i].l, Math.abs(R[i].h - R[i - 1].c), Math.abs(R[i].l - R[i - 1].c)); const atr = tr / 14;
+  const d = last > e50 && e50 > e200 ? 1 : last < e50 && e50 < e200 ? -1 : (last > e50 ? 1 : -1);
+  const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+  const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+  const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, P = x => +(+x).toFixed(dg), px = d > 0 ? +sn.offer : +sn.bid;
+  if (!(px > 0) || !(atr > 0)) { alog(`${m.name}: no live price`); return; }
+  const r = 1.5 * atr, sl = px - d * r, tp = px + d * 2 * r;
+  let z = Math.floor(CEQ * ACT_RISK / 100 / r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+  if (z < mn) { alog(`${m.name}: smallest size risks more than ${ACT_RISK}%, skipped`); return; }
+  const body = { epic: m.cap, direction: d > 0 ? 'BUY' : 'SELL', size: z, guaranteedStop: false, stopLevel: P(sl), profitLevel: P(tp) };
+  try {
+    const j = await cj('POST', '/api/v1/positions', body); const id = await capConfirm(j.dealReference);
+    S.act.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, d, open: true, t: Date.now(), level: px, size: z }); S.act.trades = S.act.trades.slice(0, 200);
+    S.act.orders[m.cap] = [];
+    alog(`${m.name}: ${body.direction} NOW ${z} @ ~${P(px)} (stop ${body.stopLevel}, target ${body.profitLevel})`);
+    await ntfy(`Swing: ${body.direction} ${m.name} opened`, `Size ${z} at about ${P(px)}. Stop ${body.stopLevel} · target ${body.profitLevel}. Risk about ${ACT_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+  } catch (e) { alog(`${m.name}: trade refused - ${e.message}`); }
+}
 async function actRun() {
   if (!ACT_ON || FULLTEST || !CST || !CEQ) return;
   const ms = E.TFMS[ACT_TF];
@@ -284,7 +308,7 @@ async function actRun() {
       // 2. a pending order filled -> record it, cancel the other side
       for (const x of held) {
         const id = x.position.dealId; if (S.act.trades.some(t => t.id === id) || S.cap.trades.some(t => t.id === id && t.open)) continue;
-        if (!myWo.length && !(S.act.orders[m.cap] || []).length) continue; // not ours
+        if (!myWo.length && !(S.act.orders[m.cap] || []).length) continue; // not ours (market trades are recorded when opened)
         const d = x.position.direction === 'BUY' ? 1 : -1;
         S.act.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, d, open: true, t: Date.now(), level: +x.position.level, size: +x.position.size });
         S.act.trades = S.act.trades.slice(0, 200);
@@ -304,6 +328,7 @@ async function actRun() {
       for (const x of myWo) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
       S.act.orders[m.cap] = [];
       if (E.newsBlock(ACT_TF, Date.now(), m.id) || E.riskBlock(ACT_TF, Date.now(), m.id)) { alog(`${m.name}: no orders (news / holiday / weekend filter)`); continue; }
+      if (ACT_NOW) { await actMarket(m); continue; }
       const day = new Date().toISOString().slice(0, 10);
       if (!S.act.pick[m.id] || S.act.pick[m.id].day !== day) {
         const Rl = await capital(m.cap, ACT_TF, 3000); let best = null;

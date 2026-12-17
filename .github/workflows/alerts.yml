@@ -49,6 +49,7 @@ jobs:
           CAP_TRADE: ${{ vars.CAP_TRADE || 'off' }}
           ACT_TRADE: ${{ vars.ACT_TRADE || 'on' }}
           ACT_RISK: '1'
+          ACT_NOW: ${{ vars.ACT_NOW || 'on' }}
           ACT_MARKETS: 'silver,oil,eur'
           PRO_TRADE: ${{ vars.PRO_TRADE || 'on' }}
           PRO_RISK: ${{ vars.PRO_RISK || '1' }}
