@@ -295,7 +295,7 @@ async function actRun() {
   const posByEpic = e => pos.filter(x => x.market && x.market.epic === e);
   // 1. trades that closed since last run
   const ids = new Set(pos.map(x => x.position.dealId));
-  for (const t of S.act.trades.filter(t => t.open)) if (!ids.has(t.id)) {
+  for (const t of S.act.trades.filter(t => t.open)) if (![t.id].concat(t.ids || []).some(i => ids.has(i))) {
     t.open = false; t.closed = Date.now();
     await ntfy(`Swing: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Hit its ${t.tpHint || 'stop-loss or take-profit'}. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] });
     alog(`${t.name} trade closed`);
@@ -316,11 +316,28 @@ async function actRun() {
         await ntfy(`Swing: ${d > 0 ? 'BUY' : 'SELL'} ${m.name} filled`, `Size ${x.position.size} at ${x.position.level}. Stop ${x.position.stopLevel ?? '-'} · target ${x.position.profitLevel ?? '-'}. Risk about ${ACT_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
       }
       if (held.length) {
+        // top up our open trade to the current risk setting (same stop and target)
+        const mt = S.act.trades.find(t => t.open && t.epic === m.cap);
+        const ours = mt ? held.filter(x => x.position.dealId === mt.id || (mt.ids || []).includes(x.position.dealId)) : [];
+        if (ours.length && ours[0].position.stopLevel != null) {
+          const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+          const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+          const p0 = ours[0].position, d = p0.direction === 'BUY' ? 1 : -1, sl = +p0.stopLevel, tp = p0.profitLevel != null ? +p0.profitLevel : null, px = d > 0 ? +sn.offer : +sn.bid;
+          const dist = d * (px - sl), cur = ours.reduce((a, x) => a + (+x.position.size) * Math.abs(+x.position.level - sl) * ls, 0), want = CEQ * ACT_RISK / 100;
+          if (dist > 0 && cur < want * 0.8) {
+            let z = Math.floor((want - cur) / dist / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+            if (z >= mn) {
+              const body = { epic: m.cap, direction: p0.direction, size: z, guaranteedStop: false, stopLevel: sl }; if (tp != null) body.profitLevel = tp;
+              try { const j = await cj('POST', '/api/v1/positions', body); const id = await capConfirm(j.dealReference); mt.ids = (mt.ids || []).concat(id); alog(`${m.name}: added ${z} to reach ${ACT_RISK}% risk (stop ${sl}, target ${tp})`); await ntfy(`Swing: ${m.name} size increased`, `Added ${z} at about ${px}. Same stop ${sl} and target ${tp}. Risk now about ${ACT_RISK}% of the demo.`, { priority: 3, tags: ['arrow_up'] }); }
+              catch (e) { alog(`${m.name}: top-up refused - ${e.message}`); }
+            }
+          }
+        }
         for (const x of myWo) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
         S.act.orders[m.cap] = [];
         // 3. time exit after 2 days
         for (const t of S.act.trades.filter(t => t.open && t.epic === m.cap && Date.now() - t.t > ACT_HOLD_H * 36e5)) {
-          try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; alog(`${m.name} closed after ${ACT_HOLD_H} h`); await ntfy(`Swing: ${m.name} closed`, `Open for ${ACT_HOLD_H} hours without hitting stop or target - closed.`, { priority: 3 }); } catch (e) { }
+          try { for (const pid of [t.id].concat(t.ids || [])) { try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(pid)); } catch (e) { } } t.open = false; alog(`${m.name} closed after ${ACT_HOLD_H} h`); await ntfy(`Swing: ${m.name} closed`, `Open for ${ACT_HOLD_H} hours without hitting stop or target - closed.`, { priority: 3 }); } catch (e) { }
         }
         continue;
       }
