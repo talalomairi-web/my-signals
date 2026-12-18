@@ -259,6 +259,7 @@ async function capManage(m, tf, ev) {
 /* ---------- ACTIVE engine: pending orders at Capital.com (demo), refreshed every run ---------- */
 const ACT_ON = CAP_DEMO && String(env.ACT_TRADE || 'off').toLowerCase() === 'on';
 const ACT_TF = E.TFMS[env.ACT_TF] ? env.ACT_TF : '1h', ACT_RISK = Math.min(Math.max(+env.ACT_RISK || 1, 0.1), 10), ACT_HOLD_H = 48, ACT_GTD_H = 8;
+const ACT_TP_R = Math.max(+(env.ACT_TP_R ?? 1) || 1, 0.3); // swing take-profit distance in R (1 = as far as the stop)
 const ACT_NOW = String(env.ACT_NOW || 'on').toLowerCase() === 'on'; // swing enters at market straight away (follow the 1h trend) instead of waiting orders
 const ACT_MARKETS = String(env.ACT_MARKETS || 'silver,oil,eur').split(',').map(x => x.trim()); // swing experiment: only markets the pro engine doesn't trade
 S.act = S.act || {}; S.act.orders = S.act.orders || {}; S.act.trades = S.act.trades || []; S.act.pick = S.act.pick || {}; S.act.log = S.act.log || [];
@@ -275,7 +276,7 @@ async function actMarket(m) {
   const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
   const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, P = x => +(+x).toFixed(dg), px = d > 0 ? +sn.offer : +sn.bid;
   if (!(px > 0) || !(atr > 0)) { alog(`${m.name}: no live price`); return; }
-  const r = 1.5 * atr, sl = px - d * r, tp = px + d * 2 * r;
+  const r = 1.5 * atr, sl = px - d * r, tp = px + d * ACT_TP_R * r;
   let z = Math.floor(CEQ * ACT_RISK / 100 / r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
   if (z < mn) { alog(`${m.name}: smallest size risks more than ${ACT_RISK}%, skipped`); return; }
   const body = { epic: m.cap, direction: d > 0 ? 'BUY' : 'SELL', size: z, guaranteedStop: false, stopLevel: P(sl), profitLevel: P(tp) };
@@ -322,7 +323,11 @@ async function actRun() {
         if (ours.length && ours[0].position.stopLevel != null) {
           const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
           const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
-          const p0 = ours[0].position, d = p0.direction === 'BUY' ? 1 : -1, sl = +p0.stopLevel, tp = p0.profitLevel != null ? +p0.profitLevel : null, px = d > 0 ? +sn.offer : +sn.bid;
+          const p0 = ours[0].position, d = p0.direction === 'BUY' ? 1 : -1, sl = +p0.stopLevel, px = d > 0 ? +sn.offer : +sn.bid;
+          const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, e0 = +(mt.level || p0.level);
+          let tp = p0.profitLevel != null ? +p0.profitLevel : null; const tpNew = +(e0 + d * ACT_TP_R * Math.abs(e0 - sl)).toFixed(dg);
+          // bring the take-profit closer if the setting changed (never past the current price)
+          if (tp == null || d * (tp - tpNew) > 0) { if (d * (tpNew - px) > 0) { let ok = 0; for (const x of ours) { try { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(x.position.dealId), { stopLevel: sl, profitLevel: tpNew }); ok++; } catch (e) { alog(`${m.name}: take-profit move refused - ${e.message}`); } } if (ok) { alog(`${m.name}: take-profit moved to ${tpNew}`); tp = tpNew; } } }
           const dist = d * (px - sl), cur = ours.reduce((a, x) => a + (+x.position.size) * Math.abs(+x.position.level - sl) * ls, 0), want = CEQ * ACT_RISK / 100;
           if (dist > 0 && cur < want * 0.8) {
             let z = Math.floor((want - cur) / dist / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
