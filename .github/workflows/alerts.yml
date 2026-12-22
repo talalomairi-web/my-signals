@@ -54,7 +54,7 @@ jobs:
           ACT_MARKETS: 'silver,oil,eur'
           PRO_TRADE: ${{ vars.PRO_TRADE || 'on' }}
           PRO_RISK: ${{ vars.PRO_RISK || '1' }}
-          PRO_HEAT: '4'
+          PRO_HEAT: '5'
           PRO_TP: ${{ vars.PRO_TP || '6' }}
           ACT_TF: 1h
           CAP_RISK: '10'

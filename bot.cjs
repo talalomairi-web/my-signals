@@ -77,6 +77,8 @@ async function capital(epic, tf, n) {
   if (FULLTEST) console.log(`    ${epic} ${tf}: ${out.length} candles from ${out[0] && iso(out[0].t)}`);
   const now = Date.now(); return out.filter(k => k.t + ms <= now);
 }
+// markets traded only by this server (Capital.com data)
+if (!E.DEF.some(m => m.id === 'ustech')) E.DEF.push({ id: 'ustech', cap: 'US100', name: 'US Tech 100', sym: 'US100', src: 'cap', cs: 1, unit: 'contracts', spr: 0.0002 });
 async function series(m, tf, n) {
   if (useCap && m.cap) return { R: await capital(m.cap, tf, n), via: 'Capital.com ' + m.cap };
   if (m.src === 'bn') return { R: await binance(m.data, tf, n), via: 'Binance ' + m.data };
@@ -390,7 +392,7 @@ async function actRun() {
 const PRO_ON = CAP_DEMO && String(env.PRO_TRADE || 'on').toLowerCase() === 'on';
 const PRO_RISK = Math.min(Math.max(+env.PRO_RISK || 1, 0.1), 10), PRO_HEAT = Math.max(+env.PRO_HEAT || 4, PRO_RISK);
 const PRO_TP = Math.max(+(env.PRO_TP ?? 6) || 0, 0); // take-profit in R on every trade (6R tested best); the stop still trails
-const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
+const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals', nvda: 'ustech', ustech: 'ustech' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
 S.pro = S.pro || {}; S.pro.orders = S.pro.orders || {}; S.pro.trades = S.pro.trades || []; S.pro.log = S.pro.log || [];
 function plog(x) { console.log('PRO ' + x); S.pro.log.unshift({ t: Date.now(), m: x }); S.pro.log = S.pro.log.slice(0, 100); }
 async function proRun() {
