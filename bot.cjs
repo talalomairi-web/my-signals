@@ -395,6 +395,39 @@ const PRO_TP = Math.max(+(env.PRO_TP ?? 6) || 0, 0); // take-profit in R on ever
 const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals', nvda: 'ustech', ustech: 'ustech' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
 S.pro = S.pro || {}; S.pro.orders = S.pro.orders || {}; S.pro.trades = S.pro.trades || []; S.pro.log = S.pro.log || [];
 function plog(x) { console.log('PRO ' + x); S.pro.log.unshift({ t: Date.now(), m: x }); S.pro.log = S.pro.log.slice(0, 100); }
+const sma5 = R => R.slice(-5).reduce((a, k) => a + k.c, 0) / 5;
+async function proOpenMR(m, R, sg) {
+  const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dr = mk.dealingRules || {}, ins = mk.instrument || {};
+  const ls = +ins.lotSize || 1, inc = (dr.minSizeIncrement && +dr.minSizeIncrement.value) || 0.01, mn = (dr.minDealSize && +dr.minDealSize.value) || inc;
+  const dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, P = x => +(+x).toFixed(dg), d = sg.d, px = d > 0 ? +sn.offer : +sn.bid;
+  const sl = sg.sl, r = d * (px - sl), tp = sma5(R), tag = `${m.name}: ${d > 0 ? 'BUY' : 'SELL'} signal (${E.DAILY[sg.sid].name}, ${sg.n} past trades, ${sg.exp >= 0 ? '+' : ''}${sg.exp.toFixed(2)}R each)`;
+  if (!(px > 0) || r <= 0) { plog(`${tag} - price already past the stop, skipped`); return false; }
+  if (d * (tp - px) < 0.2 * r) { plog(`${tag} - already back at the 5-day average, skipped`); (S.pro.mrDone = S.pro.mrDone || {})[m.id + ':' + sg.tsig] = 1; return false; }
+  let z = Math.floor(CEQ * PRO_RISK / 100 / r / ls / inc + 1e-9) * inc; z = +z.toFixed(8);
+  if (z < mn) { plog(`${tag} - smallest size risks more than ${PRO_RISK}%, skipped`); return false; }
+  const body = { epic: m.cap, direction: d > 0 ? 'BUY' : 'SELL', size: z, guaranteedStop: false, stopLevel: P(sl), profitLevel: P(tp) };
+  try {
+    const j = await cj('POST', '/api/v1/positions', body); const id = await capConfirm(j.dealReference);
+    S.pro.trades.unshift({ id, mid: m.id, name: m.name, epic: m.cap, d, sid: sg.sid, kind: 'mr', tsig: sg.tsig, open: true, t: Date.now(), e: px, sl: P(sl), tp: P(tp), size: z }); S.pro.trades = S.pro.trades.slice(0, 200);
+    (S.pro.mrDone = S.pro.mrDone || {})[m.id + ':' + sg.tsig] = 1;
+    plog(`${tag}: ${body.direction} ${z} @ ~${P(px)}, stop ${body.stopLevel}, take-profit ${body.profitLevel} (5-day average, moves daily)`);
+    await ntfy(`Pro: ${body.direction} ${m.name} opened`, `${E.DAILY[sg.sid].name}. Size ${z} at about ${P(px)}, stop ${body.stopLevel}, take-profit ${body.profitLevel} (the 5-day average, updated daily). Risk about ${PRO_RISK}% of the demo.`, { priority: 4, tags: [d > 0 ? 'green_circle' : 'red_circle'] });
+    return true;
+  } catch (e) { plog(`${tag} - refused: ${e.message}`); return false; }
+}
+// RSI-2 trade: stop fixed; take-profit follows the 5-day average; close when a day closes beyond it
+async function proManageMR(m, R, t, x) {
+  const last = R[R.length - 1], s5 = sma5(R);
+  if (last.t > t.t && (t.d > 0 ? last.c > s5 : last.c < s5)) {
+    try { await cj('DELETE', '/api/v1/positions/' + encodeURIComponent(t.id)); t.open = false; plog(`${m.name}: closed - daily close crossed the 5-day average (exit rule)`); await ntfy(`Pro: ${m.name} closed`, 'The day closed beyond the 5-day average - the RSI-2 exit rule.', { priority: 3 }); } catch (e) { plog(`${m.name}: close failed - ${e.message}`); }
+    return;
+  }
+  const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5, px = t.d > 0 ? +sn.bid : +sn.offer, tp = +s5.toFixed(dg);
+  const cur = x.position.profitLevel != null ? +x.position.profitLevel : null;
+  if (px && t.d * (tp - px) > 0 && tp !== cur) {
+    try { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: +x.position.stopLevel, profitLevel: tp }); t.tp = tp; plog(`${m.name}: take-profit moved to ${tp} (5-day average)`); } catch (e) { plog(`${m.name}: take-profit move failed - ${e.message}`); }
+  }
+}
 async function proRun() {
   if (!PRO_ON || FULLTEST || !CST || !CEQ) return;
   // switch the old active engine off: cancel its waiting orders once
@@ -410,7 +443,10 @@ async function proRun() {
     try {
       const R = await capital(m.cap, '1d', 3000); if (R.length < 260) continue;
       const ev = E.evaluateDaily(R, { spread: m.spr || 5e-4, intra: true, tpR: PRO_TP || undefined });
-      plan.push({ m, R, ev });
+      // proven mean-reversion signal (RSI-2) on the daily close: traded at market, exit at the 5-day average
+      const dv = E.evaluateDaily(R, { spread: m.spr || 5e-4 }), cur = dv.current;
+      const mr = dv.gate && cur && E.DAILY[cur.sid] && E.DAILY[cur.sid].kind === 'mr' ? Object.assign({}, cur, { tsig: cur.t, n: dv.all[cur.sid].n, exp: dv.all[cur.sid].exp, tt: dv.all[cur.sid].t }) : null;
+      plan.push({ m, R, ev, mr });
     } catch (e) { plog(`${m.name}: ${e.message}`); }
   }
   const riskOf = m => PRO_RISK; let heat = 0; const groupHeat = {};
@@ -431,6 +467,7 @@ async function proRun() {
       }
       if (!t) continue;
       addHeat(m, riskOf(m));
+      if (t.kind === 'mr') { await proManageMR(m, R, t, x); continue; }
       if (PRO_TP && x.position.profitLevel == null && t.e && t.sl) { const r0 = Math.abs(t.e - t.sl), tp = +(t.e + t.d * PRO_TP * r0).toFixed(8); try { await cj('PUT', '/api/v1/positions/' + encodeURIComponent(t.id), { guaranteedStop: false, stopLevel: +x.position.stopLevel, profitLevel: tp }); t.tp = tp; plog(`${m.name}: take-profit added at ${tp}`); } catch (e) { plog(`${m.name}: could not add take-profit - ${e.message}`); } }
       const tr = E.dailyTrail(R, t.sid, t.d, t.t, t.sl);
       const mk = await cj('GET', '/api/v1/markets/' + encodeURIComponent(m.cap)), sn = mk.snapshot || {}, dg = sn.decimalPlacesFactor != null ? +sn.decimalPlacesFactor : 5;
@@ -447,9 +484,17 @@ async function proRun() {
     S.pro.orders[m.cap] = [];
   }
   // 2. waiting breakout orders on proven markets with no position, within the risk budget
-  for (const { m, R, ev } of plan) {
+  for (const { m, R, ev, mr } of plan) {
     const held = pos.some(x => x.market && x.market.epic === m.cap); if (held) continue;
     const mineIds = S.pro.orders[m.cap] || [], mine = wo.filter(w => mineIds.includes(w.workingOrderData.dealId));
+    if (mr && !(S.pro.mrDone || {})[m.id + ':' + mr.tsig] && !E.newsBlock('1d', Date.now(), m.id) && !E.riskBlock('1d', Date.now(), m.id)) {
+      const r0 = riskOf(m), g0 = GROUP[m.id];
+      if (heat + r0 <= PRO_HEAT + 1e-9 && (!g0 || (groupHeat[g0] || 0) + r0 <= GROUP_MAX + 1e-9)) {
+        for (const x of mine) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(x.workingOrderData.dealId)); } catch (e) { } }
+        S.pro.orders[m.cap] = [];
+        if (await proOpenMR(m, R, mr)) { addHeat(m, r0); continue; }
+      }
+    }
     const why = !ev.gate ? `not proven here (${ev.why || 'failed the history test'})` : E.newsBlock('1d', Date.now(), m.id) ? 'big news soon' : E.riskBlock('1d', Date.now(), m.id) ? E.riskBlock('1d', Date.now(), m.id).n : null;
     const r = riskOf(m), g = GROUP[m.id];
     const budget = !why && heat + r <= PRO_HEAT + 1e-9 && (!g || (groupHeat[g] || 0) + r <= GROUP_MAX + 1e-9);
