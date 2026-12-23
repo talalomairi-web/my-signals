@@ -48,7 +48,9 @@ jobs:
           RELAXED: ${{ vars.RELAXED || 'on' }}
           JOIN: ${{ vars.JOIN || 'on' }}
           CAP_TRADE: ${{ vars.CAP_TRADE || 'off' }}
-          ACT_TRADE: ${{ vars.ACT_TRADE || 'on' }}
+          ACT_TRADE: ${{ vars.ACT_TRADE || 'off' }}
+          EDGE_TRADE: ${{ vars.EDGE_TRADE || 'on' }}
+          EDGE_RISK: ${{ vars.EDGE_RISK || '2' }}
           ACT_RISK: ${{ vars.ACT_RISK || '10' }}
           ACT_TP_R: ${{ vars.ACT_TP_R || '1' }}
           ACT_NOW: ${{ vars.ACT_NOW || 'on' }}

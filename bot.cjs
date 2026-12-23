@@ -78,6 +78,8 @@ async function capital(epic, tf, n) {
   const now = Date.now(); return out.filter(k => k.t + ms <= now);
 }
 // markets traded only by this server (Capital.com data)
+for (const x of [{ id: 'sol', cap: 'SOLUSD', name: 'Solana', sym: 'SOLUSD', src: 'cap', cs: 1, unit: 'coins', spr: 0.005 }, { id: 'xrp', cap: 'XRPUSD', name: 'XRP', sym: 'XRPUSD', src: 'cap', cs: 1, unit: 'coins', spr: 0.005 }]) if (!E.DEF.some(m => m.id === x.id)) E.DEF.push(x);
+const EDGE_MOD = require('./edge.cjs');
 if (!E.DEF.some(m => m.id === 'ustech')) E.DEF.push({ id: 'ustech', cap: 'US100', name: 'US Tech 100', sym: 'US100', src: 'cap', cs: 1, unit: 'contracts', spr: 0.0002 });
 async function series(m, tf, n) {
   if (useCap && m.cap) return { R: await capital(m.cap, tf, n), via: 'Capital.com ' + m.cap };
@@ -392,7 +394,7 @@ async function actRun() {
 const PRO_ON = CAP_DEMO && String(env.PRO_TRADE || 'on').toLowerCase() === 'on';
 const PRO_RISK = Math.min(Math.max(+env.PRO_RISK || 1, 0.1), 10), PRO_HEAT = Math.max(+env.PRO_HEAT || 4, PRO_RISK);
 const PRO_TP = Math.max(+(env.PRO_TP ?? 6) || 0, 0); // take-profit in R on every trade (6R tested best); the stop still trails
-const GROUP = { btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals', nvda: 'ustech', ustech: 'ustech' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
+const GROUP = { sol: 'crypto', xrp: 'crypto', btc: 'crypto', eth: 'crypto', gold: 'metals', silver: 'metals', nvda: 'ustech', ustech: 'ustech' }, GROUP_MAX = 2; // correlated markets share one budget (in % risk)
 S.pro = S.pro || {}; S.pro.orders = S.pro.orders || {}; S.pro.trades = S.pro.trades || []; S.pro.log = S.pro.log || [];
 function plog(x) { console.log('PRO ' + x); S.pro.log.unshift({ t: Date.now(), m: x }); S.pro.log = S.pro.log.slice(0, 100); }
 const sma5 = R => R.slice(-5).reduce((a, k) => a + k.c, 0) / 5;
@@ -439,7 +441,11 @@ async function proRun() {
     await ntfy(`Pro: ${t.name} ${t.d > 0 ? 'BUY' : 'SELL'} closed`, `Closed at its stop. Demo equity now $${CEQ.toFixed(2)}.`, { priority: 3, tags: ['checkered_flag'] }); plog(`${t.name} closed`);
   }
   const plan = [];
-  for (const m of E.DEF.filter(m => m.cap)) {
+  for (const m of E.DEF.filter(m => m.cap && EDGE_MOD.EPICS.has(m.cap))) { // handed to the Edge engine: cancel old pro orders there
+    for (const id of (S.pro.orders[m.cap] || [])) { try { await cj('DELETE', '/api/v1/workingorders/' + encodeURIComponent(id)); plog(`${m.name}: pro order cancelled - the Edge engine trades this market now`); } catch (e) { } }
+    S.pro.orders[m.cap] = [];
+  }
+  for (const m of E.DEF.filter(m => m.cap && !EDGE_MOD.EPICS.has(m.cap) && !['silver', 'oil', 'eur'].includes(m.id))) {
     try {
       const R = await capital(m.cap, '1d', 3000); if (R.length < 260) continue;
       const ev = E.evaluateDaily(R, { spread: m.spr || 5e-4, intra: true, tpR: PRO_TP || undefined });
@@ -604,6 +610,7 @@ async function proRun() {
     }
   }
   try { await actRun(); } catch (e) { console.log('Active engine failed: ' + e.message); }
+  if (!FULLTEST) try { await EDGE_MOD({ cj, capConfirm, capital, ntfy, S, env, log: x => console.log('EDGE ' + x), ready: () => CAP_DEMO && !!CST && !!CEQ, equity: () => CEQ }).run(); } catch (e) { console.log('Edge engine failed: ' + e.message); }
   try { await proRun(); } catch (e) { console.log('Pro engine failed: ' + e.message); }
   if (TOPIC && S.startedTopic !== TOPIC + ':v4' && !env.FULL) {
     S.startedTopic = TOPIC + ':v4';
