@@ -543,6 +543,17 @@ async function proRun() {
   const markets = E.DEF, ok = [], bad = [];
   await exInit();
   if (useCap) { try { await capLogin(); } catch (e) { bad.push('Capital.com login: ' + e.message); } }
+  if (env.EXPORT) { // research only: save candles, no trading
+    const fs = require('fs'); fs.mkdirSync('export', { recursive: true });
+    const extra = ['US500', 'UK100', 'DE40', 'J225', 'GBPUSD', 'USDJPY', 'AUDUSD', 'NATURALGAS', 'COPPER', 'SOLUSD', 'XRPUSD', 'BRENT', 'TSLA', 'AAPL', 'MSFT'];
+    const epics = [...new Set(markets.map(m => m.cap).filter(Boolean).concat(extra))];
+    for (const ep of epics) for (const [tf, n] of [['1d', 4000], ['4h', 6000], ['1h', 8000]]) {
+      try { const R = await capital(ep, tf, n); fs.writeFileSync(`export/${ep}_${tf}.json`, JSON.stringify(R)); console.log(`EXPORT ${ep} ${tf}: ${R.length} candles from ${R[0] && iso(R[0].t)}`); }
+      catch (e) { console.log(`EXPORT ${ep} ${tf}: ${e.message}`); }
+    }
+    try { const j = await cj('GET', '/api/v1/markets?epics=' + epics.join(',')); fs.writeFileSync('export/markets.json', JSON.stringify(j)); } catch (e) { console.log('EXPORT markets: ' + e.message); }
+    return;
+  }
   await capInitT();
   for (const tf of TFS) for (const m of markets) {
     const ms = E.TFMS[tf], HTF = E.HI[tf], sk = m.id + ':' + tf, bo = E.strategyFor(tf) === 'breakout';
