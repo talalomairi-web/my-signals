@@ -22,6 +22,7 @@ concurrency:
   group: alerts
 jobs:
   check:
+    if: inputs.strategy != 'export'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -69,13 +70,29 @@ jobs:
           ACCOUNT: '333'
           RISK: '1'
           APP_URL: https://talalomairi-web.github.io/my-signals/
-      - uses: actions/upload-artifact@v4
-        if: inputs.strategy == 'export'
-        with:
-          name: candles
-          path: export/
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: bot-state.json
           key: bot-state-${{ github.run_id }}
+  export:
+    if: inputs.strategy == 'export'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: node bot.cjs
+        env:
+          CAP_KEY: ${{ secrets.CAP_KEY }}
+          CAP_ID: ${{ secrets.CAP_ID }}
+          CAP_PW: ${{ secrets.CAP_PW }}
+          CAP_ENV: demo
+          EXPORT: '1'
+          PRO_TRADE: 'off'
+          ACT_TRADE: 'off'
+      - run: |
+          cd export && git init -q -b data && git add -A
+          git -c user.name=bot -c user.email=bot@users.noreply.github.com commit -qm "candles $(date -u +%F)"
+          git push -fq "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" data
